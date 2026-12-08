@@ -56,3 +56,17 @@ printf '%s\n' '{"ok":true,"data":{"result":"partial_success","warnings":["warnin
 		t.Fatalf("partial update = %#v", result)
 	}
 }
+
+func TestCallDocumentReturnsCLIErrorEnvelope(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "lark-cli")
+	const failure = `{"ok":false,"error":{"type":"config","subtype":"not_configured"}}`
+	code := "#!/bin/sh\nprintf '%s\\n' '" + failure + "' >&2\nexit 3\n"
+	if err := os.WriteFile(bin, []byte(code), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := &adapter{bin: bin}
+	result := a.callDocument(context.Background(), fetchTool, json.RawMessage(`{"doc":"TestDoc"}`))
+	if result["isError"] != true || result["content"].([]M)[0]["text"] != failure {
+		t.Fatalf("unconfigured CLI result = %#v", result)
+	}
+}

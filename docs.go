@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"net/url"
 	"os/exec"
 	"regexp"
@@ -254,10 +253,10 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 	defer cancel()
 	cmd := exec.CommandContext(callCtx, a.bin, argv...)
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Stderr = io.Discard
 	cmd.WaitDelay = 2 * time.Second
-	var stdout cappedOutput
+	var stdout, stderr cappedOutput
 	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	callErr := cmd.Run()
 	if callCtx.Err() != nil {
 		return toolResult("Lark CLI call timed out or was canceled", true)
@@ -271,10 +270,19 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 			Result string `json:"result"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(stdout.Bytes(), &envelope) != nil {
+	if json.Unmarshal(stdout.Bytes(), &envelope) != nil || envelope.OK == nil {
+		// Lark CLI writes structured command errors to stderr. Only relay its
+		// error envelope, so unrelated diagnostic output stays out of MCP.
+		var failure struct {
+			OK    *bool           `json:"ok"`
+			Error json.RawMessage `json:"error"`
+		}
+		if callErr != nil && !stderr.overflow && json.Unmarshal(stderr.Bytes(), &failure) == nil &&
+			failure.OK != nil && !*failure.OK && len(failure.Error) > 0 {
+			return toolResult(strings.TrimSpace(stderr.String()), true)
+		}
 		return toolResult("Lark CLI returned no usable JSON. Check the configured Lark CLI profile.", true)
 	}
-	failed := callErr != nil || (envelope.OK != nil && !*envelope.OK) ||
-		envelope.Data.Result == "partial_success" || envelope.Data.Result == "failed"
+	failed := callErr != nil || !*envelope.OK || envelope.Data.Result == "partial_success" || envelope.Data.Result == "failed"
 	return toolResult(strings.TrimSpace(stdout.String()), failed)
 }
