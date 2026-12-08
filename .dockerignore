@@ -5,6 +5,7 @@
 !docs.go
 !http.go
 !skills.go
+!descriptions.go
 !cli.go
 !cli_jobs.go
 !process_unix.go
