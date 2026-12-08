@@ -49,7 +49,7 @@ func documentTools() []M {
 		},
 		{
 			"name":        searchTool,
-			"description": "Search cloud documents (Docx) by keyword using the authorized user's access. Use the returned page_token to continue the same search.",
+			"description": "Search cloud documents, Wiki pages and files by keyword using the authorized user's access. Use the returned page_token to continue the same search.",
 			"inputSchema": M{"type": "object", "additionalProperties": false, "required": []string{"query"}, "properties": M{
 				"query":      textField("Search keyword, up to 30 Unicode characters.", 30),
 				"page_size":  M{"type": "integer", "minimum": 1, "maximum": 20, "default": 15},
@@ -199,7 +199,7 @@ func (p searchArgs) commandLine() ([]string, error) {
 	if len(p.PageToken) > 1024 || strings.ContainsAny(p.PageToken, "\x00\r\n") {
 		return nil, errors.New("invalid page_token")
 	}
-	argv := []string{"drive", "+search", "--as=user", "--format=json", "--doc-types=docx", "--query=" + query}
+	argv := []string{"drive", "+search", "--as=user", "--format=json", "--query=" + query}
 	argv = appendFlag(argv, "page-token", p.PageToken)
 	if p.PageSize != nil {
 		if *p.PageSize < 1 || *p.PageSize > 20 {

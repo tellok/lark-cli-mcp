@@ -200,7 +200,7 @@ def main(image, version):
     assert search["ok"] and search["dry_run"] and search["identity"] == "user"
     search_body = search["data"]["api"][0]["body"]
     assert search_body["query"] == "项目" and search_body["page_size"] == 5
-    assert search_body["doc_filter"]["doc_types"] == search_body["wiki_filter"]["doc_types"] == ["DOCX"]
+    assert search_body["doc_filter"] == search_body["wiki_filter"] == {}
 
     for binary in ("git", "node", "npm"):
         assert docker("run", "--rm", "--network", "none", "--entrypoint", binary, image, "--version").strip()

@@ -24,7 +24,7 @@ func TestDocumentCommandLines(t *testing.T) {
 	}
 	size := 20
 	searchArgv, err := (searchArgs{Query: "项目", PageSize: &size, PageToken: "opaque/token==", DryRun: true}).commandLine()
-	searchWant := []string{"drive", "+search", "--as=user", "--format=json", "--doc-types=docx", "--query=项目",
+	searchWant := []string{"drive", "+search", "--as=user", "--format=json", "--query=项目",
 		"--page-token=opaque/token==", "--page-size=20", "--dry-run"}
 	if err != nil || !slices.Equal(searchArgv, searchWant) {
 		t.Fatalf("search = %v, %v", searchArgv, err)

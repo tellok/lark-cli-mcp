@@ -11,7 +11,7 @@
 | `lark_cli_help` | 查看任一命令的官方帮助。省略 `command` 即列出一级命令 |
 | `lark_cli_schema_list` / `lark_cli_schema_get` | 按前缀分页查找类型化 API，再读取所需接口的参数、响应和权限信息 |
 | `lark_docs_create` | 以授权用户身份创建文档，可指定标题、纯文本和目标父级 |
-| `lark_docs_search` | 以授权用户身份按关键词搜索 Docx，支持分页 |
+| `lark_docs_search` | 以授权用户身份按关键词搜索云文档、知识库和云盘文件，支持分页 |
 | `lark_docs_fetch` | 以授权用户身份读取 `/docx/` 或 `/wiki/` 文档，支持按目录、章节、块范围和关键词读取 |
 | `lark_docs_update` | 在文末追加纯文本、替换行内文本、替换单块或在单块后插入。可用 `dry_run` 预览操作，用 `revision_id` 指定读取时的版本 |
 | `lark_get_skill_guide` | 供只支持工具调用的客户端查阅官方 skill 和关联说明 |
@@ -49,14 +49,13 @@ docker run --rm -it --mount source=lark-cli-mcp-data,target=/data \
   --entrypoint /usr/local/bin/lark-cli "$IMAGE" config init --new --brand feishu
 
 docker run --rm -it --mount source=lark-cli-mcp-data,target=/data \
-  --entrypoint /usr/local/bin/lark-cli "$IMAGE" auth login \
-  --scope "docx:document:create docx:document:readonly docx:document:write_only search:docs:read"
+  --entrypoint /usr/local/bin/lark-cli "$IMAGE" auth login --domain all
 
 docker run --rm --mount source=lark-cli-mcp-data,target=/data \
   --entrypoint /usr/local/bin/lark-cli "$IMAGE" auth status --json --verify
 ```
 
-在飞书或 Lark 中确认应用配置和用户授权。Lark 国际版用 `--brand lark`。上例申请的是文档权限。需要其他功能时，通过 `lark_cli_schema_get` 或官方说明查看所需 scope，再按用途增量授权。命名卷保存 CLI 配置、用户凭证和加密密钥。不同身份使用不同的卷，并在 catalog 对应修改卷名。 [飞书官方 CLI 指南](https://open.feishu.cn/document/mcp_open_tools/feishu-cli-let-ai-actually-do-your-work-in-feishu)
+在飞书或 Lark 中确认应用配置和用户授权。Lark 国际版用 `--brand lark`。`--domain all` 申请 CLI 的全部业务域权限，实际授予的权限由应用配置、用户确认和企业审批决定。下游可调用的 MCP 工具由适配器模式和 Gateway 白名单决定。命名卷保存 CLI 配置、用户凭证和加密密钥。不同身份使用不同的卷，并在 catalog 对应修改卷名。 [飞书官方 CLI 指南](https://open.feishu.cn/document/mcp_open_tools/feishu-cli-let-ai-actually-do-your-work-in-feishu)
 
 ```sh
 mkdir -p "${DOCKER_CONFIG:-$HOME/.docker}/mcp/catalogs"
