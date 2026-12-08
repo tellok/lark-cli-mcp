@@ -1,0 +1,187 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+var version = "dev"
+var cliVersion = ""
+
+const (
+	serverName = "lark-cli-mcp"
+	cliPath    = "/usr/local/bin/lark-cli"
+	maxRequest = 512 << 10
+)
+
+type M = map[string]any
+
+type request struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type adapter struct {
+	bin    string
+	skills *skillPack
+}
+
+func protocolSupported(v string) bool {
+	switch v {
+	case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
+	switch r.Method {
+	case "initialize":
+		var p struct{ ProtocolVersion string }
+		if err := json.Unmarshal(r.Params, &p); err != nil {
+			return nil, -32602, "invalid initialize parameters"
+		}
+		if !protocolSupported(p.ProtocolVersion) {
+			p.ProtocolVersion = "2025-11-25"
+		}
+		caps := M{"tools": M{}}
+		result := M{
+			"protocolVersion": p.ProtocolVersion,
+			"capabilities":    caps,
+			"serverInfo":      M{"name": serverName, "version": version},
+		}
+		if a.skills != nil {
+			caps["resources"] = M{}
+			caps["extensions"] = M{skillsExtension: M{}}
+			result["instructions"] = "Read the upstream lark-doc and lark-shared skills before document tool calls. Discover them with skills/list or lark_get_skill_guide."
+		}
+		return result, 0, ""
+	case "ping":
+		return M{}, 0, ""
+	case "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read":
+		return a.skills.rpc(r)
+	case "tools/list":
+		return M{"tools": a.skills.guideDescriptions(documentTools())}, 0, ""
+	case "tools/call":
+		var p struct {
+			Name      string
+			Arguments json.RawMessage
+		}
+		if json.Unmarshal(r.Params, &p) != nil || p.Name == "" {
+			return nil, -32602, "invalid tool parameters"
+		}
+		switch p.Name {
+		case fetchTool, updateTool:
+			return a.callDocument(ctx, p.Name, p.Arguments), 0, ""
+		case guideName:
+			if a.skills != nil {
+				var args M
+				if len(p.Arguments) > 0 && json.Unmarshal(p.Arguments, &args) != nil {
+					return toolResult("expected a guide arguments object", true), 0, ""
+				}
+				return a.skills.guide(args), 0, ""
+			}
+		}
+		return nil, -32602, "unknown tool"
+	default:
+		return nil, -32601, "method not found"
+	}
+}
+
+func rpcErrorValue(id json.RawMessage, code int, message string) M {
+	return M{"jsonrpc": "2.0", "id": id, "error": M{"code": code, "message": message}}
+}
+
+func parseRequest(payload []byte) (request, M) {
+	var r request
+	if !json.Valid(payload) {
+		return r, rpcErrorValue(nil, -32700, "parse error")
+	}
+	if json.Unmarshal(payload, &r) != nil || r.JSONRPC != "2.0" || r.Method == "" {
+		return r, rpcErrorValue(nil, -32600, "invalid request")
+	}
+	if len(r.ID) != 0 && r.ID[0] != '"' && r.ID[0] != '-' && (r.ID[0] < '0' || r.ID[0] > '9') {
+		return r, rpcErrorValue(nil, -32600, "invalid request ID")
+	}
+	return r, nil
+}
+
+func (a *adapter) reply(ctx context.Context, r request) M {
+	result, code, message := a.respond(ctx, r)
+	if code != 0 {
+		return rpcErrorValue(r.ID, code, message)
+	}
+	return M{"jsonrpc": "2.0", "id": r.ID, "result": result}
+}
+
+func (a *adapter) serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	s := bufio.NewScanner(in)
+	s.Buffer(make([]byte, 64<<10), maxRequest)
+	w := json.NewEncoder(out)
+	for s.Scan() {
+		if len(bytes.TrimSpace(s.Bytes())) == 0 {
+			continue
+		}
+		r, response := parseRequest(s.Bytes())
+		if response == nil {
+			if len(r.ID) == 0 {
+				continue
+			}
+			response = a.reply(ctx, r)
+		}
+		if err := w.Encode(response); err != nil {
+			return err
+		}
+	}
+	return s.Err()
+}
+
+func toolResult(text string, isError bool) M {
+	return M{"content": []M{{"type": "text", "text": text}}, "isError": isError}
+}
+
+func run(args []string) error {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println(version)
+		return nil
+	}
+	if len(args) > 1 || (len(args) == 1 && args[0] != "--http") {
+		return errors.New("usage: lark-cli-mcp [--version|--http]")
+	}
+	a := &adapter{bin: cliPath}
+	if path := os.Getenv("LARK_MCP_SKILLS"); path != "" {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		a.skills, err = parseSkillPack(file, cliVersion)
+		file.Close()
+		if err != nil {
+			return fmt.Errorf("load upstream Lark CLI skills: %w", err)
+		}
+	}
+	if len(args) == 1 {
+		return runHTTP(a)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return a.serve(ctx, os.Stdin, os.Stdout)
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

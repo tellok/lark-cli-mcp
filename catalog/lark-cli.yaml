@@ -1,0 +1,12 @@
+version: 2
+name: lark-cli
+displayName: Lark CLI MCP
+registry:
+  lark-cli:
+    name: lark-cli
+    title: Lark CLI MCP
+    type: server
+    image: ghcr.io/tellok/lark-cli-mcp:latest
+    description: Unofficial adapter for Lark and Feishu document read and edit tools.
+    volumes:
+      - lark-cli-mcp-data:/data

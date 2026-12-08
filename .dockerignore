@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!go.mod
+!main.go
+!docs.go
+!http.go
+!skills.go
+!LICENSE
+!UPSTREAM-LICENSE
+!scripts/
+!scripts/fetch-cli.sh
+!scripts/package_skills.py

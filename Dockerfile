@@ -1,0 +1,46 @@
+# syntax=docker/dockerfile:1
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS adapter
+ARG TARGETOS TARGETARCH LARK_VERSION
+WORKDIR /src
+COPY go.mod main.go docs.go http.go skills.go ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+    -ldflags "-s -w -X main.version=$LARK_VERSION -X main.cliVersion=$LARK_VERSION" \
+    -o /out/lark-cli-mcp .
+
+FROM --platform=$BUILDPLATFORM alpine:3.23 AS upstream
+ARG TARGETARCH LARK_VERSION LARK_REVISION
+RUN apk add --no-cache ca-certificates curl git python3 py3-yaml
+COPY scripts/fetch-cli.sh scripts/package_skills.py UPSTREAM-LICENSE /build/
+RUN sh /build/fetch-cli.sh "$TARGETARCH" "$LARK_VERSION" /out && \
+    cmp /build/UPSTREAM-LICENSE /out/LICENSE && \
+    python3 /build/package_skills.py --version "$LARK_VERSION" --revision "$LARK_REVISION" \
+      --license /build/UPSTREAM-LICENSE --output /out/lark-skills.json && \
+    mkdir -m 0700 /state && touch /state/.keep && \
+    mkdir -m 1777 /scratch && touch /scratch/.keep
+
+FROM scratch
+ARG LARK_VERSION LARK_REVISION
+LABEL org.opencontainers.image.source="https://github.com/tellok/lark-cli-mcp" \
+      org.opencontainers.image.version="$LARK_VERSION" \
+      org.opencontainers.image.licenses="MIT" \
+      io.github.tellok.lark-cli.revision="$LARK_REVISION"
+COPY --from=upstream /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=upstream /out/LICENSE /licenses/lark-cli-LICENSE
+COPY LICENSE /licenses/adapter-LICENSE
+COPY --from=adapter /out/lark-cli-mcp /usr/local/bin/lark-cli-mcp
+COPY --from=upstream /out/lark-cli /usr/local/bin/lark-cli
+COPY --from=upstream /out/lark-skills.json /usr/local/share/lark-skills.json
+COPY --from=upstream --chown=65532:65532 /state /data
+COPY --from=upstream /scratch /tmp
+ENV HOME=/data \
+    TMPDIR=/tmp \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    LARKSUITE_CLI_CONFIG_DIR=/data/config \
+    LARKSUITE_CLI_DATA_DIR=/data/credentials \
+    LARKSUITE_CLI_NO_UPDATE_NOTIFIER=1 \
+    LARKSUITE_CLI_NO_SKILLS_NOTIFIER=1 \
+    LARK_MCP_SKILLS=/usr/local/share/lark-skills.json
+EXPOSE 8080
+USER 65532:65532
+WORKDIR /data
+ENTRYPOINT ["/usr/local/bin/lark-cli-mcp"]

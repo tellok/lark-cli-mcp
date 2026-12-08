@@ -1,0 +1,280 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net/url"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	fetchTool  = "lark_docs_fetch"
+	updateTool = "lark_docs_update"
+	maxOutput  = 2 << 20
+	maxText    = 96 << 10
+)
+
+var documentToken = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
+func textField(description string, limit int) M {
+	return M{"type": "string", "description": description, "maxLength": limit}
+}
+
+func choice(description string, values ...string) M {
+	return M{"type": "string", "description": description, "enum": values}
+}
+
+func documentTools() []M {
+	doc := textField("A /docx/ or /wiki/ URL, or its document token.", 2048)
+	revision := M{"type": "integer", "minimum": -1, "description": "Document revision ID. Omit for the latest revision."}
+	return []M{
+		{
+			"name":        fetchTool,
+			"description": "Read a Feishu or Lark cloud document as the authorized user. Use outline, section, range, or keyword to limit the result.",
+			"inputSchema": M{"type": "object", "additionalProperties": false, "required": []string{"doc"}, "properties": M{
+				"doc": doc, "doc_format": choice("Content format.", "xml", "markdown"),
+				"scope":          choice("Read scope.", "full", "outline", "section", "range", "keyword"),
+				"detail":         choice("Include block IDs or editing metadata.", "simple", "with-ids", "full"),
+				"keyword":        textField("Keyword for keyword scope.", 512),
+				"start_block_id": textField("Start block ID for section or range.", 128),
+				"end_block_id":   textField("End block ID for range.", 128),
+				"max_depth":      M{"type": "integer", "minimum": -1},
+				"revision_id":    revision,
+			}},
+			"annotations": M{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
+		},
+		{
+			"name":        updateTool,
+			"description": "Edit an existing cloud document with plain text. Fetch the relevant content and block IDs first. Supply revision_id to target the version you read. str_replace replaces matching inline text, append adds paragraphs, and block operations target one block.",
+			"inputSchema": M{"type": "object", "additionalProperties": false, "required": []string{"doc", "command", "content"}, "properties": M{
+				"doc": doc, "command": choice("Edit operation.", "str_replace", "append", "block_replace", "block_insert_after"),
+				"content":     textField("Plain text, with newline-separated paragraphs for block edits. An empty string removes matching text in str_replace.", maxText),
+				"pattern":     textField("Exact single-line text to match in str_replace.", 1024),
+				"block_id":    textField("Target block for block_replace or block_insert_after.", 128),
+				"revision_id": revision,
+				"dry_run":     M{"type": "boolean", "description": "Preview the CLI request."},
+			}},
+			"annotations": M{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+		},
+	}
+}
+
+type fetchArgs struct {
+	Doc        string `json:"doc"`
+	Format     string `json:"doc_format"`
+	Scope      string `json:"scope"`
+	Detail     string `json:"detail"`
+	Keyword    string `json:"keyword"`
+	StartBlock string `json:"start_block_id"`
+	EndBlock   string `json:"end_block_id"`
+	MaxDepth   *int   `json:"max_depth"`
+	Revision   *int64 `json:"revision_id"`
+}
+
+type updateArgs struct {
+	Doc      string  `json:"doc"`
+	Command  string  `json:"command"`
+	Content  *string `json:"content"`
+	Pattern  string  `json:"pattern"`
+	BlockID  string  `json:"block_id"`
+	Revision *int64  `json:"revision_id"`
+	DryRun   bool    `json:"dry_run"`
+}
+
+func validDoc(doc string) bool {
+	if documentToken.MatchString(doc) {
+		return true
+	}
+	if len(doc) > 2048 || strings.ContainsAny(doc, "\x00\r\n\t ") {
+		return false
+	}
+	u, err := url.Parse(doc)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawPath != "" {
+		return false
+	}
+	kind, token, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
+	return ok && (kind == "docx" || kind == "wiki") && documentToken.MatchString(token)
+}
+
+func validateChoice(value string, choices ...string) bool {
+	if value == "" {
+		return true
+	}
+	for _, choice := range choices {
+		if value == choice {
+			return true
+		}
+	}
+	return false
+}
+
+func appendFlag(argv []string, name, value string) []string {
+	if value == "" {
+		return argv
+	}
+	return append(argv, "--"+name+"="+value)
+}
+
+func revisionFlag(argv []string, revision *int64) ([]string, error) {
+	if revision == nil {
+		return argv, nil
+	}
+	if *revision < -1 {
+		return nil, errors.New("revision_id must be at least -1")
+	}
+	return appendFlag(argv, "revision-id", strconv.FormatInt(*revision, 10)), nil
+}
+
+func (p fetchArgs) commandLine() ([]string, error) {
+	if !validDoc(p.Doc) {
+		return nil, errors.New("doc must be a document token or HTTPS /docx/ or /wiki/ URL")
+	}
+	if !validateChoice(p.Format, "xml", "markdown") ||
+		!validateChoice(p.Scope, "full", "outline", "section", "range", "keyword") ||
+		!validateChoice(p.Detail, "simple", "with-ids", "full") {
+		return nil, errors.New("invalid doc_format, scope, or detail")
+	}
+	if len(p.Keyword) > 512 || strings.ContainsRune(p.Keyword, 0) ||
+		(p.StartBlock != "" && !documentToken.MatchString(p.StartBlock)) ||
+		(p.EndBlock != "" && !documentToken.MatchString(p.EndBlock)) {
+		return nil, errors.New("invalid keyword or block ID")
+	}
+	argv := []string{"docs", "+fetch", "--as=user", "--doc=" + p.Doc}
+	argv = appendFlag(argv, "doc-format", p.Format)
+	argv = appendFlag(argv, "scope", p.Scope)
+	argv = appendFlag(argv, "detail", p.Detail)
+	argv = appendFlag(argv, "keyword", p.Keyword)
+	argv = appendFlag(argv, "start-block-id", p.StartBlock)
+	argv = appendFlag(argv, "end-block-id", p.EndBlock)
+	if p.MaxDepth != nil {
+		if *p.MaxDepth < -1 {
+			return nil, errors.New("max_depth must be at least -1")
+		}
+		argv = appendFlag(argv, "max-depth", strconv.Itoa(*p.MaxDepth))
+	}
+	return revisionFlag(argv, p.Revision)
+}
+
+var inlineMarkdown = strings.NewReplacer(
+	"\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]",
+	"|", "\\|", "$", "\\$", "&", "&amp;", "<", "&lt;", ">", "&gt;",
+)
+
+func (p updateArgs) commandLine() ([]string, string, error) {
+	if !validDoc(p.Doc) {
+		return nil, "", errors.New("doc must be a document token or HTTPS /docx/ or /wiki/ URL")
+	}
+	if p.Content == nil || len(*p.Content) > maxText || strings.ContainsRune(*p.Content, 0) {
+		return nil, "", errors.New("content must be plain text within the size limit")
+	}
+	argv := []string{"docs", "+update", "--as=user", "--doc=" + p.Doc, "--command=" + p.Command, "--content=-"}
+	if p.DryRun {
+		argv = append(argv, "--dry-run")
+	}
+	text := strings.ReplaceAll(*p.Content, "\r\n", "\n")
+	switch p.Command {
+	case "str_replace":
+		if strings.TrimSpace(p.Pattern) == "" || len(p.Pattern) > 1024 || strings.ContainsAny(p.Pattern+text, "\r\n\x00") || p.BlockID != "" {
+			return nil, "", errors.New("str_replace requires single-line pattern and content")
+		}
+		argv = append(argv, "--doc-format=markdown", "--pattern="+inlineMarkdown.Replace(p.Pattern))
+		argv, err := revisionFlag(argv, p.Revision)
+		return argv, inlineMarkdown.Replace(text), err
+	case "append":
+		if p.BlockID != "" || p.Pattern != "" {
+			return nil, "", errors.New("append takes content without pattern or block_id")
+		}
+	case "block_replace", "block_insert_after":
+		if !documentToken.MatchString(p.BlockID) || p.Pattern != "" {
+			return nil, "", errors.New("the block operation requires one block_id")
+		}
+		argv = appendFlag(argv, "block-id", p.BlockID)
+	default:
+		return nil, "", errors.New("unknown document update command")
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil, "", errors.New("block content must not be empty")
+	}
+	var body strings.Builder
+	for _, line := range strings.Split(text, "\n") {
+		fmt.Fprintf(&body, "<p>%s</p>", html.EscapeString(line))
+	}
+	argv = append(argv, "--doc-format=xml")
+	argv, err := revisionFlag(argv, p.Revision)
+	return argv, body.String(), err
+}
+
+type cappedOutput struct {
+	bytes.Buffer
+	overflow bool
+}
+
+func (b *cappedOutput) Write(value []byte) (int, error) {
+	n := len(value)
+	if remaining := maxOutput - b.Len(); n > remaining {
+		b.overflow = true
+		value = value[:remaining]
+	}
+	b.Buffer.Write(value)
+	return n, nil
+}
+
+func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMessage) M {
+	decoder := json.NewDecoder(bytes.NewReader(args))
+	decoder.DisallowUnknownFields()
+	var argv []string
+	var stdin string
+	var err error
+	if name == fetchTool {
+		var p fetchArgs
+		if decoder.Decode(&p) != nil {
+			return toolResult("invalid fetch arguments", true)
+		}
+		argv, err = p.commandLine()
+	} else {
+		var p updateArgs
+		if decoder.Decode(&p) != nil {
+			return toolResult("invalid update arguments", true)
+		}
+		argv, stdin, err = p.commandLine()
+	}
+	if err != nil {
+		return toolResult(err.Error(), true)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(callCtx, a.bin, argv...)
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = 2 * time.Second
+	var stdout cappedOutput
+	cmd.Stdout = &stdout
+	callErr := cmd.Run()
+	if callCtx.Err() != nil {
+		return toolResult("Lark CLI call timed out or was canceled", true)
+	}
+	if stdout.overflow {
+		return toolResult("Lark CLI result exceeded the size limit. Use a narrower read scope or check the document revision.", true)
+	}
+	var envelope struct {
+		OK   *bool `json:"ok"`
+		Data struct {
+			Result string `json:"result"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(stdout.Bytes(), &envelope) != nil {
+		return toolResult("Lark CLI returned no usable JSON. Check the configured Lark CLI profile.", true)
+	}
+	failed := callErr != nil || (envelope.OK != nil && !*envelope.OK) ||
+		envelope.Data.Result == "partial_success" || envelope.Data.Result == "failed"
+	return toolResult(strings.TrimSpace(stdout.String()), failed)
+}
