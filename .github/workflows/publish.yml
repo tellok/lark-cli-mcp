@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '37 19 * * *'
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Replace the existing release for the same upstream version
+        type: boolean
+        default: false
   repository_dispatch:
     types: [lark-cli-published]
 
@@ -21,10 +26,12 @@ jobs:
       tag: ${{ steps.upstream.outputs.tag }}
       revision: ${{ steps.upstream.outputs.revision }}
       publish: ${{ steps.upstream.outputs.publish }}
+      previous_commit: ${{ steps.upstream.outputs.previous_commit }}
     steps:
       - id: upstream
         env:
           GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild }}
         run: |
           set -euo pipefail
           upstream=$(gh api repos/larksuite/cli/releases/latest)
@@ -40,11 +47,22 @@ jobs:
           ' <<< "$upstream"
           revision=$(gh api "repos/larksuite/cli/commits/$tag" --jq .sha)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-          status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' \
+          release_info="$RUNNER_TEMP/current-lark-release.json"
+          status=$(curl -sS --retry 3 -o "$release_info" -w '%{http_code}' \
             --header "Authorization: Bearer $GH_TOKEN" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+          previous_commit=
           case "$status" in
-            200) publish=false ;;
+            200)
+              publish=false
+              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REBUILD" == true ]]; then
+                jq -e '.immutable != true' "$release_info" >/dev/null
+                previous_commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
+                  --jq '.object | select(.type == "commit") | .sha')
+                [[ "$previous_commit" =~ ^[0-9a-f]{40}$ ]]
+                publish=true
+              fi
+              ;;
             404) publish=true ;;
             *) echo "Could not check the downstream release (HTTP $status)" >&2; exit 1 ;;
           esac
@@ -53,6 +71,7 @@ jobs:
             echo "tag=$tag"
             echo "revision=$revision"
             echo "publish=$publish"
+            echo "previous_commit=$previous_commit"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -127,6 +146,7 @@ jobs:
       VERSION: ${{ needs.resolve.outputs.version }}
       TAG: ${{ needs.resolve.outputs.tag }}
       REVISION: ${{ needs.resolve.outputs.revision }}
+      PREVIOUS_COMMIT: ${{ needs.resolve.outputs.previous_commit }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -176,5 +196,15 @@ jobs:
             printf '\n## Upstream release notes\n\n'
             gh api "repos/larksuite/cli/releases/tags/$TAG" --jq '.body // ""'
           } > "$notes"
-          gh release create "$TAG" "$dir/lark-cli.yaml" --target "$GITHUB_SHA" \
-            --title "Lark CLI $TAG" --notes-file "$notes"
+          if [[ -n "$PREVIOUS_COMMIT" ]]; then
+            if [[ "$PREVIOUS_COMMIT" != "$GITHUB_SHA" ]]; then
+              git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+                push --force-with-lease="refs/tags/$TAG:$PREVIOUS_COMMIT" \
+                origin "$GITHUB_SHA:refs/tags/$TAG"
+            fi
+            gh release upload "$TAG" "$dir/lark-cli.yaml" --clobber
+            gh release edit "$TAG" --title "Lark CLI $TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" "$dir/lark-cli.yaml" --target "$GITHUB_SHA" \
+              --title "Lark CLI $TAG" --notes-file "$notes"
+          fi

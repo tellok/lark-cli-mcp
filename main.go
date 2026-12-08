@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -32,8 +33,10 @@ type request struct {
 }
 
 type adapter struct {
-	bin    string
-	skills *skillPack
+	bin     string
+	skills  *skillPack
+	catalog cliCatalog
+	jobs    *cliJobs
 }
 
 func protocolSupported(v string) bool {
@@ -64,7 +67,7 @@ func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
 		if a.skills != nil {
 			caps["resources"] = M{}
 			caps["extensions"] = M{skillsExtension: M{}}
-			result["instructions"] = "Read the upstream lark-doc and lark-shared skills before document tool calls. Discover them with skills/list or lark_get_skill_guide."
+			result["instructions"] = "Use lark_cli_help or lark_cli_schema_list to discover commands. Read lark-shared and the skill for the selected domain via MCP Skills or lark_get_skill_guide."
 		}
 		return result, 0, ""
 	case "ping":
@@ -72,7 +75,7 @@ func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
 	case "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read":
 		return a.skills.rpc(r)
 	case "tools/list":
-		return M{"tools": a.skills.guideDescriptions(documentTools())}, 0, ""
+		return M{"tools": a.skills.guideDescriptions(append(documentTools(), a.cliTools()...))}, 0, ""
 	case "tools/call":
 		var p struct {
 			Name      string
@@ -92,6 +95,9 @@ func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
 				}
 				return a.skills.guide(args), 0, ""
 			}
+		}
+		if response, ok := a.callCLITool(ctx, p.Name, p.Arguments); ok {
+			return response, 0, ""
 		}
 		return nil, -32602, "unknown tool"
 	default:
@@ -159,7 +165,10 @@ func run(args []string) error {
 	if len(args) > 1 || (len(args) == 1 && args[0] != "--http") {
 		return errors.New("usage: lark-cli-mcp [--version|--http]")
 	}
-	a := &adapter{bin: cliPath}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	a := &adapter{bin: cliPath, jobs: newCLIJobs(ctx)}
+	defer a.jobs.close()
 	if path := os.Getenv("LARK_MCP_SKILLS"); path != "" {
 		file, err := os.Open(path)
 		if err != nil {
@@ -171,11 +180,14 @@ func run(args []string) error {
 			return fmt.Errorf("load upstream Lark CLI skills: %w", err)
 		}
 	}
-	if len(args) == 1 {
-		return runHTTP(a)
+	domains, err := discoverCLI(ctx, a.bin)
+	if err != nil {
+		log.Print(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	a.catalog.domains = domains
+	if len(args) == 1 {
+		return runHTTP(ctx, a)
+	}
 	return a.serve(ctx, os.Stdin, os.Stdout)
 }
 

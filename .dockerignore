@@ -5,6 +5,10 @@
 !docs.go
 !http.go
 !skills.go
+!cli.go
+!cli_jobs.go
+!process_unix.go
+!process_other.go
 !LICENSE
 !UPSTREAM-LICENSE
 !scripts/

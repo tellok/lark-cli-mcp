@@ -1,16 +1,35 @@
 # lark-cli-mcp
 
-飞书和 Lark 官方 [`lark-cli`](https://github.com/larksuite/cli) 的非官方 MCP 适配器，支持 stdio 和带鉴权的 Streamable HTTP。容器提供 Linux amd64 和 arm64 镜像，CLI 与适配器使用相同的上游版本号。
+飞书和 Lark 官方 [`lark-cli`](https://github.com/larksuite/cli) 的非官方 MCP 适配器。用 MCP 按需调用官方快捷命令、类型化 API 命令、原始 API、授权和 CLI 配置等功能。支持 stdio 和带鉴权的 Streamable HTTP，镜像提供 Linux amd64 和 arm64，版本与官方 CLI 对齐。
 
 ## 工具
 
 | 工具 | 用途 |
 | --- | --- |
+| `lark_cmd_<命令组>` | 由同镜像里的 CLI 实时发现并注册，例如 `lark_cmd_calendar`、`lark_cmd_im`、`lark_cmd_base`、`lark_cmd_wiki` |
+| `lark_cli_call` | 按原样运行完整的 CLI 参数数组，包含 `api`、`auth`、`config`、`event` 等入口 |
+| `lark_cli_help` | 查看任一命令的官方帮助。省略 `command` 即列出一级命令 |
+| `lark_cli_schema_list` / `lark_cli_schema_get` | 按前缀分页查找类型化 API，再读取所需接口的参数、响应和权限信息 |
 | `lark_docs_fetch` | 以授权用户身份读取 `/docx/` 或 `/wiki/` 文档，支持按目录、章节、块范围和关键词读取 |
 | `lark_docs_update` | 在文末追加纯文本、替换行内文本、替换单块或在单块后插入。可用 `dry_run` 预览操作，用 `revision_id` 指定读取时的版本 |
 | `lark_get_skill_guide` | 供只支持工具调用的客户端查阅官方 skill 和关联说明 |
+| `lark_cli_job_poll` / `lark_cli_job_cancel` | 跟踪后台 CLI 命令、增量读取输出或取消命令 |
 
-读取和写入分别交给官方 CLI 的 `docs +fetch` 和 `docs +update`，沿用飞书应用授权和文档权限。写入返回上游结果和警告，部分成功也会在 MCP 层标为错误，避免把不完整的更改视为成功。
+在 Gateway 的工具名单中按场景启用对应工具。例如只使用日历时启用 `lark_cmd_calendar`、帮助和 guide。通用的 `lark_cli_call` 可跨命令组，适合需要完整 CLI 权限的客户端。实际访问仍由飞书应用权限和当前 CLI 身份决定。
+
+### 调用示例
+
+```json
+{"name":"lark_cli_help","arguments":{"command":["calendar","events","get"]}}
+{"name":"lark_cli_schema_list","arguments":{"prefix":"calendar.events","limit":10}}
+{"name":"lark_cli_schema_get","arguments":{"method":"calendar.events.get"}}
+{"name":"lark_cmd_calendar","arguments":{"argv":["events","get","--calendar-id","primary","--event-id","event_id","--dry-run"]}}
+{"name":"lark_cli_call","arguments":{"argv":["api","GET","/open-apis/calendar/v4/calendars","--dry-run"]}}
+```
+
+命令工具接收原生 `argv` 和可选的 `stdin`，返回退出码、stdout 和 stderr。需要实时事件或等待浏览器授权时，传 `background: true` 启动任务，再用 `lark_cli_job_poll` 读取新输出。将上一次返回的两个 cursor 传给下一次轮询。后台任务默认 300 秒超时，设置 `timeout_seconds: 0` 可持续到取消。需要输入的命令可使用官方的非交互参数，例如 `auth login --scope … --no-wait --json`。
+
+单次调用可用 `files` 传入相对路径到 Base64 内容的映射，用 `read_files` 返回同一临时工作区中的输出文件。较大的文件和需要在多次命令间共享的文件可放在服务的 `/data` 卷内，使用原生 CLI 文件参数。镜像包含官方应用开发命令所需的 Git 和 Node.js 工具。CLI 和 skill 通过镜像发布一起升级，平台专属命令的运行环境由官方 CLI 决定。
 
 ## Docker MCP Gateway
 
@@ -31,7 +50,7 @@ docker run --rm --mount source=lark-cli-mcp-data,target=/data \
   --entrypoint /usr/local/bin/lark-cli "$IMAGE" auth status --json --verify
 ```
 
-在飞书或 Lark 中确认应用配置和用户授权。Lark 国际版用 `--brand lark`。只读接入时，申请 `docx:document:readonly` 并在 Gateway 工具名单中放行 `lark_docs_fetch` 和所需的 guide 工具。命名卷保存 CLI 配置、用户凭证和加密密钥。不同身份使用不同的卷，并在 catalog 对应修改卷名。 [飞书官方 CLI 指南](https://open.feishu.cn/document/mcp_open_tools/feishu-cli-let-ai-actually-do-your-work-in-feishu)
+在飞书或 Lark 中确认应用配置和用户授权。Lark 国际版用 `--brand lark`。上例申请的是文档权限。需要其他功能时，通过 `lark_cli_schema_get` 或官方说明查看所需 scope，再按用途增量授权。命名卷保存 CLI 配置、用户凭证和加密密钥。不同身份使用不同的卷，并在 catalog 对应修改卷名。 [飞书官方 CLI 指南](https://open.feishu.cn/document/mcp_open_tools/feishu-cli-let-ai-actually-do-your-work-in-feishu)
 
 ```sh
 mkdir -p "${DOCKER_CONFIG:-$HOME/.docker}/mcp/catalogs"
@@ -66,7 +85,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 ## 版本与发布
 
-发布工作流每天约 03:37（UTC+8）检查 [官方稳定 Release](https://github.com/larksuite/cli/releases/latest)，也支持手动运行和 `lark-cli-published` 仓库事件。已有同版本的 Release 时跳过。构建验证官方二进制校验和、skill Git commit 和许可证，双架构分别测试 stdio、HTTP、skill 读取与代理写入预览后再发布。
+发布工作流每天约 03:37（UTC+8）检查 [官方稳定 Release](https://github.com/larksuite/cli/releases/latest)，也支持手动运行和 `lark-cli-published` 仓库事件。已有同版本的 Release 时自动检查跳过。适配器更新需要沿用同一个上游版本时，可手动勾选 `rebuild`，更新对应的 GitHub tag、Release 和 OCI 标签。构建验证官方二进制校验和、skill Git commit 和许可证，双架构分别验证 MCP 协议、原生命令调用、后台任务和 skill 读取后再发布。
 
 GHCR 的 `vX.Y.Z`、`X.Y.Z` 和 `latest` 指向同一多架构镜像。仓库 Release 使用同一个上游版本号，附上游发布说明和按 digest 固定的 `lark-cli.yaml`。 [发布流水线](https://github.com/tellok/lark-cli-mcp/actions/workflows/publish.yml)
 

@@ -7,6 +7,6 @@ registry:
     title: Lark CLI MCP
     type: server
     image: ghcr.io/tellok/lark-cli-mcp:latest
-    description: Unofficial adapter for Lark and Feishu document read and edit tools.
+    description: Unofficial adapter for the entire Lark and Feishu CLI command surface.
     volumes:
       - lark-cli-mcp-data:/data

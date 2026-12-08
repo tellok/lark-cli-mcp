@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"html"
 	"net/url"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 const (
 	fetchTool  = "lark_docs_fetch"
 	updateTool = "lark_docs_update"
-	maxOutput  = 2 << 20
 	maxText    = 96 << 10
 )
 
@@ -212,21 +210,6 @@ func (p updateArgs) commandLine() ([]string, string, error) {
 	return argv, body.String(), err
 }
 
-type cappedOutput struct {
-	bytes.Buffer
-	overflow bool
-}
-
-func (b *cappedOutput) Write(value []byte) (int, error) {
-	n := len(value)
-	if remaining := maxOutput - b.Len(); n > remaining {
-		b.overflow = true
-		value = value[:remaining]
-	}
-	b.Buffer.Write(value)
-	return n, nil
-}
-
 func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMessage) M {
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
@@ -251,13 +234,8 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(callCtx, a.bin, argv...)
-	cmd.Stdin = strings.NewReader(stdin)
-	cmd.WaitDelay = 2 * time.Second
-	var stdout, stderr cappedOutput
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	callErr := cmd.Run()
+	out := runCLI(callCtx, a.bin, argv, stdin, "", maxOutput)
+	stdout, stderr, callErr := out.stdout, out.stderr, out.err
 	if callCtx.Err() != nil {
 		return toolResult("Lark CLI call timed out or was canceled", true)
 	}

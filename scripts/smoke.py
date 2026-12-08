@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Verify the actual release image on its native runner without live credentials."""
 
+import base64
 import hashlib
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -41,8 +43,15 @@ def query(url, message, expected, token="", origin=""):
 
 
 def main(image, version):
-    cli_version = docker("run", "--rm", "--network", "none", "--entrypoint", "/usr/local/bin/lark-cli", image, "--version")
+    native_cli = ("run", "--rm", "--network", "none", "--entrypoint", "/usr/local/bin/lark-cli", image)
+    cli_version = docker(*native_cli, "--version")
     assert cli_version.strip() == f"lark-cli version {version}", cli_version
+    command_groups = {
+        line.partition("\t")[0]
+        for line in docker(*native_cli, "__complete", "").splitlines()
+        if re.fullmatch(r"[a-z][a-z0-9-]*", line.partition("\t")[0])
+    }
+    assert {"calendar", "im", "sheets", "base", "api", "apps", "event", "auth", "config", "wiki"} <= command_groups
     notification = {"jsonrpc": "2.0", "method": "notifications/initialized"}
     requests = [
         rpc(1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}}),
@@ -59,6 +68,13 @@ def main(image, version):
         rpc(11, "resources/read", {"uri": "file:///etc/passwd"}),
         rpc(12, "tools/call", {"name": "lark_docs_fetch", "arguments": {"doc": FAKE_DOC, "scope": "outline"}}),
         rpc(13, "tools/call", {"name": "lark_docs_update", "arguments": {"doc": FAKE_DOC, "command": "overwrite", "content": "x"}}),
+        rpc(15, "tools/call", {"name": "lark_cli_help", "arguments": {"command": ["im", "+messages-send"]}}),
+        rpc(16, "tools/call", {"name": "lark_cli_schema_list", "arguments": {"prefix": "mail.user_mailbox.messages", "limit": 2}}),
+        rpc(17, "tools/call", {"name": "lark_cli_schema_get", "arguments": {"method": "calendar.events.get"}}),
+        rpc(18, "tools/call", {"name": "lark_cmd_auth", "arguments": {
+            "argv": ["qrcode", "https://example.com/device?code=fixture", "--output", "result.png"],
+            "read_files": ["result.png"],
+        }}),
     ]
     payload = "".join(json.dumps(item) + "\n" for item in requests)
     results = [json.loads(line) for line in docker("run", "--rm", "--network", "none", "-i", image, input=payload).splitlines()]
@@ -68,7 +84,9 @@ def main(image, version):
     assert info["serverInfo"] == {"name": "lark-cli-mcp", "version": version}
     assert info["capabilities"]["extensions"][EXTENSION] == {}
     tools = {tool["name"]: tool for tool in responses[2]["result"]["tools"]}
-    assert set(tools) == {GUIDE_TOOL, "lark_docs_fetch", "lark_docs_update"}
+    assert set(tools) == {GUIDE_TOOL, "lark_docs_fetch", "lark_docs_update", "lark_cli_help",
+                          "lark_cli_schema_list", "lark_cli_schema_get", "lark_cli_call",
+                          "lark_cli_job_poll", "lark_cli_job_cancel"} | {"lark_cmd_" + name for name in command_groups}
     assert tools[GUIDE_TOOL]["annotations"]["readOnlyHint"]
     assert tools[GUIDE_TOOL]["description"].startswith("CALL THIS FIRST")
     assert tools["lark_docs_update"]["annotations"]["destructiveHint"]
@@ -93,23 +111,47 @@ def main(image, version):
     assert responses[12]["result"]["isError"]
     assert json.loads(responses[12]["result"]["content"][0]["text"])["error"]["subtype"] == "not_configured"
     assert responses[13]["result"]["isError"]
+    assert "--chat-id" in responses[15]["result"]["structuredContent"]["stdout"]
+    listed_methods = responses[16]["result"]["structuredContent"]
+    assert listed_methods["total"] > 2 and listed_methods["next_cursor"] == 2
+    assert all(m["method"].startswith("mail.user_mailbox.messages") for m in listed_methods["methods"])
+    schema = json.loads(responses[17]["result"]["structuredContent"]["stdout"])
+    assert schema["name"] == "calendar events get"
+    returned_file = responses[18]["result"]["structuredContent"]["files"]["result.png"]
+    assert base64.b64decode(returned_file).startswith(b"\x89PNG\r\n\x1a\n")
 
     dry_run = rpc(14, "tools/call", {"name": "lark_docs_update", "arguments": {
         "doc": FAKE_DOC, "command": "append", "content": "A & B\nSecond line <example>",
         "revision_id": 12, "dry_run": True,
     }})
-    line = docker("run", "--rm", "--network", "none", "-i",
+    typed = rpc(19, "tools/call", {"name": "lark_cmd_calendar", "arguments": {
+        "argv": ["events", "get", "--calendar-id", "primary", "--event-id", "event_id", "--dry-run"],
+    }})
+    raw = rpc(20, "tools/call", {"name": "lark_cli_call", "arguments": {
+        "argv": ["api", "GET", "/open-apis/calendar/v4/calendars", "--dry-run"],
+    }})
+    previews = docker("run", "--rm", "--network", "none", "-i",
                   "-e", "LARKSUITE_CLI_APP_ID=dry-run",
                   "-e", "LARKSUITE_CLI_APP_SECRET=dry-run-secret",
                   "-e", "LARKSUITE_CLI_USER_ACCESS_TOKEN=dry-run-user-token", image,
-                  input=json.dumps(dry_run) + "\n")
-    preview = json.loads(line)["result"]
+                  input="".join(json.dumps(message) + "\n" for message in (dry_run, typed, raw)))
+    command_results = [json.loads(line)["result"] for line in previews.splitlines()]
+    preview = command_results[0]
     assert not preview["isError"], preview
     output = json.loads(preview["content"][0]["text"])
     assert output["ok"] and output["dry_run"] and output["identity"] == "user"
     body = output["data"]["api"][0]["body"]
     assert body["revision_id"] == 12
     assert body["content"] == "<p>A &amp; B</p><p>Second line &lt;example&gt;</p>"
+    for command, suffix in zip(command_results[1:], ("/primary/events/event_id", "/calendars"), strict=True):
+        assert not command["isError"], command
+        tool_result = command["structuredContent"]
+        assert tool_result["exit_code"] == 0
+        envelope = json.loads(tool_result["stdout"])
+        assert envelope["dry_run"] and envelope["data"]["api"][0]["url"].endswith(suffix)
+
+    for binary in ("git", "node", "npm"):
+        assert docker("run", "--rm", "--network", "none", "--entrypoint", binary, image, "--version").strip()
 
     token = secrets.token_hex(32)
     container = docker("run", "--rm", "-d", "-p", "127.0.0.1::8080",
@@ -127,11 +169,27 @@ def main(image, version):
         query(url, requests[0], 403, token, "https://example.invalid")
         query(url, notification, 202, token)
         for message in requests:
-            if message.get("id") in (1, 2, 3, 4, 5, 6, 8, 9):
+            if message.get("id") in (1, 2, 3, 4, 5, 6, 8, 9, 15, 16, 17):
                 assert query(url, message, 200, token) == responses[message["id"]]
+        start = query(url, rpc(21, "tools/call", {"name": "lark_cmd_apps", "arguments": {
+            "argv": ["+init", "--help"], "background": True,
+        }}), 200, token)["result"]["structuredContent"]
+        params = {"job_id": start["job_id"], "stdout_cursor": 0, "stderr_cursor": 0}
+        output = ""
+        for attempt in range(40):
+            poll = query(url, rpc(22, "tools/call", {"name": "lark_cli_job_poll", "arguments": params}), 200, token)["result"]["structuredContent"]
+            output += poll.get("stdout", "")
+            params.update(stdout_cursor=poll["stdout_cursor"], stderr_cursor=poll["stderr_cursor"])
+            if poll["state"] == "finished":
+                assert poll["exit_code"] == 0, poll
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("background command did not finish")
+        assert "Usage:" in output
     finally:
         docker("rm", "-f", container)
-    print(f"Verified Lark CLI {version}, stdio and HTTP, skill integrity and tool fallback, and an offline edit preview")
+    print(f"Verified Lark CLI {version}, all {len(command_groups)} native command groups, stdio and HTTP, typed and raw calls, file transfer, background jobs, and MCP Skills")
 
 
 if __name__ == "__main__":

@@ -13,10 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -118,7 +116,7 @@ func (m *mcpHTTP) authorized(header string) bool {
 	actual := sha256.Sum256([]byte(value))
 	return ok && strings.EqualFold(scheme, "Bearer") && subtle.ConstantTimeCompare(actual[:], m.token[:]) == 1
 }
-func runHTTP(a *adapter) error {
+func runHTTP(ctx context.Context, a *adapter) error {
 	m, e := newHTTP(a, os.Getenv("LARK_MCP_HTTP_TOKEN"), os.Getenv("LARK_MCP_ALLOWED_ORIGIN"))
 	if e != nil {
 		return e
@@ -135,8 +133,6 @@ func runHTTP(a *adapter) error {
 	if e != nil {
 		return e
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)

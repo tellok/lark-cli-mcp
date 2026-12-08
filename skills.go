@@ -165,7 +165,7 @@ func (p *skillPack) guideTool() M {
 		names = append(names, entry.Frontmatter["name"].(string))
 	}
 	return M{"name": guideName,
-		"description": "CALL THIS FIRST if the client lacks native MCP Skills. Read lark-shared and lark-doc before using the document tools. Call without arguments to list skills, with skill to read SKILL.md, or with skill and file to read a referenced text file. This tool only reads the published skill bundle.",
+		"description": "CALL THIS FIRST if the client lacks native MCP Skills. Read lark-shared and the skill matching the selected command. Call without arguments to list skills, with skill to read SKILL.md, or with skill and file to read a referenced text file. This tool only reads the published skill bundle.",
 		"inputSchema": M{"type": "object", "additionalProperties": false, "properties": M{
 			"skill": M{"type": "string", "enum": names, "description": "Official skill name; omit to list bundled skill names."},
 			"file":  M{"type": "string", "maxLength": 512, "description": "Exact bundled relative path. Default: SKILL.md."}}},
@@ -213,9 +213,24 @@ func (p *skillPack) guideDescriptions(names []M) []M {
 		for k, v := range t {
 			entry[k] = v
 		}
+		skill := sharedSkill
+		name, _ := entry["name"].(string)
+		switch name {
+		case fetchTool, updateTool, cliDomainPrefix + "docs":
+			skill = "lark-doc"
+		case cliDomainPrefix + "api", cliSchemaGetTool, cliSchemaListTool:
+			skill = "lark-openapi-explorer"
+		default:
+			if domain, ok := strings.CutPrefix(name, cliDomainPrefix); ok {
+				skill = "lark-" + domain
+			}
+		}
+		if _, ok := p.index[skillRoot+skill+"/SKILL.md"]; !ok {
+			skill = sharedSkill
+		}
 		desc, _ := entry["description"].(string)
 		entry["description"] = strings.TrimSpace(desc + fmt.Sprintf(
-			"\n\nBefore use, activate the official Lark CLI skill %sSKILL.md if supported; otherwise call %s with skill=%q to read it. Then use only the tools authorized by the user and available in this session.", skillRoot+"lark-doc/", guideName, "lark-doc"))
+			"\n\nRead the official Lark CLI skill %s%s/SKILL.md, or call %s with skill=%q in a tool-only client.", skillRoot, skill, guideName, skill))
 		out = append(out, entry)
 	}
 	return append(out, p.guideTool())
