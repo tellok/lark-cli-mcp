@@ -12,6 +12,27 @@ import (
 
 func TestDocumentCommandLines(t *testing.T) {
 	doc := "https://example.feishu.cn/wiki/WikiDocTokenTest?from=wiki"
+	newDoc := createArgs{Title: "Project & plan", Content: "@file\r\n<source>&", ParentToken: "FolderToken", DryRun: true}
+	createArgv, createInput, err := newDoc.commandLine()
+	createWant := []string{"docs", "+create", "--as=user", "--doc-format=xml", "--title=Project & plan",
+		"--parent-token=FolderToken", "--dry-run", "--content=-"}
+	if err != nil || !slices.Equal(createArgv, createWant) || createInput != "<p>@file</p><p>&lt;source&gt;&amp;</p>" {
+		t.Fatalf("create = %v, %q, %v", createArgv, createInput, err)
+	}
+	if _, _, err := (createArgs{Title: "Project", ParentToken: "@file"}).commandLine(); err == nil {
+		t.Fatal("expected a parent-token validation error")
+	}
+	size := 20
+	searchArgv, err := (searchArgs{Query: "项目", PageSize: &size, PageToken: "opaque/token==", DryRun: true}).commandLine()
+	searchWant := []string{"drive", "+search", "--as=user", "--format=json", "--doc-types=docx", "--query=项目",
+		"--page-token=opaque/token==", "--page-size=20", "--dry-run"}
+	if err != nil || !slices.Equal(searchArgv, searchWant) {
+		t.Fatalf("search = %v, %v", searchArgv, err)
+	}
+	if _, err := (searchArgs{Query: strings.Repeat("文", 31)}).commandLine(); err == nil {
+		t.Fatal("expected a query validation error")
+	}
+
 	argv, err := (fetchArgs{Doc: doc, Scope: "outline", Detail: "with-ids"}).commandLine()
 	want := []string{"docs", "+fetch", "--as=user", "--doc=" + doc, "--scope=outline", "--detail=with-ids"}
 	if err != nil || !slices.Equal(argv, want) {

@@ -10,12 +10,16 @@
 | `lark_cli_call` | 按原样运行完整的 CLI 参数数组，包含 `api`、`auth`、`config`、`event` 等入口 |
 | `lark_cli_help` | 查看任一命令的官方帮助。省略 `command` 即列出一级命令 |
 | `lark_cli_schema_list` / `lark_cli_schema_get` | 按前缀分页查找类型化 API，再读取所需接口的参数、响应和权限信息 |
+| `lark_docs_create` | 以授权用户身份创建文档，可指定标题、纯文本和目标父级 |
+| `lark_docs_search` | 以授权用户身份按关键词搜索 Docx，支持分页 |
 | `lark_docs_fetch` | 以授权用户身份读取 `/docx/` 或 `/wiki/` 文档，支持按目录、章节、块范围和关键词读取 |
 | `lark_docs_update` | 在文末追加纯文本、替换行内文本、替换单块或在单块后插入。可用 `dry_run` 预览操作，用 `revision_id` 指定读取时的版本 |
 | `lark_get_skill_guide` | 供只支持工具调用的客户端查阅官方 skill 和关联说明 |
 | `lark_cli_job_poll` / `lark_cli_job_cancel` | 跟踪后台 CLI 命令、增量读取输出或取消命令 |
 
 在 Gateway 的工具名单中按场景启用对应工具。例如只使用日历时启用 `lark_cmd_calendar`、帮助和 guide。通用的 `lark_cli_call` 可跨命令组，适合需要完整 CLI 权限的客户端。实际访问仍由飞书应用权限和当前 CLI 身份决定。
+
+文档专用 Gateway 可通过 catalog 的 `env` 传入 `LARK_MCP_DOCS_ONLY=1`。此模式在服务端只接受 `lark_docs_create`、`lark_docs_search`、`lark_docs_fetch` 和 `lark_docs_update`。
 
 MCP 展示的描述最多 512 字符，去掉已在输入 Schema 中定义的同名参数条目，并在末尾提示先读取对应的官方 skill。`lark_cli_schema_get` 支持 `raw: true` 返回官方 Schema 原文。`lark_cli_help` 在 `description` 提供简短说明，在 `stdout` 提供完整官方帮助。
 
@@ -46,7 +50,7 @@ docker run --rm -it --mount source=lark-cli-mcp-data,target=/data \
 
 docker run --rm -it --mount source=lark-cli-mcp-data,target=/data \
   --entrypoint /usr/local/bin/lark-cli "$IMAGE" auth login \
-  --scope "docx:document:readonly docx:document:write_only"
+  --scope "docx:document:create docx:document:readonly docx:document:write_only search:docs:read"
 
 docker run --rm --mount source=lark-cli-mcp-data,target=/data \
   --entrypoint /usr/local/bin/lark-cli "$IMAGE" auth status --json --verify

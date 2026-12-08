@@ -17,6 +17,7 @@ GUIDE_TOOL = "lark_get_skill_guide"
 DOC_SKILL = "skill://lark-cli-mcp/lark-doc/SKILL.md"
 DOC_REFERENCE = "skill://lark-cli-mcp/lark-doc/references/lark-doc-fetch.md"
 FAKE_DOC = "https://example.feishu.cn/wiki/WikiDocTokenTest"
+DOC_TOOLS = {"lark_docs_create", "lark_docs_search", "lark_docs_fetch", "lark_docs_update"}
 
 
 def docker(*args, input=None):
@@ -86,7 +87,7 @@ def main(image, version):
     assert info["serverInfo"] == {"name": "lark-cli-mcp", "version": version}
     assert info["capabilities"]["extensions"][EXTENSION] == {}
     tools = {tool["name"]: tool for tool in responses[2]["result"]["tools"]}
-    assert set(tools) == {GUIDE_TOOL, "lark_docs_fetch", "lark_docs_update", "lark_cli_help",
+    assert set(tools) == DOC_TOOLS | {GUIDE_TOOL, "lark_cli_help",
                           "lark_cli_schema_list", "lark_cli_schema_get", "lark_cli_call",
                           "lark_cli_job_poll", "lark_cli_job_cancel"} | {"lark_cmd_" + name for name in command_groups}
     assert tools[GUIDE_TOOL]["annotations"]["readOnlyHint"]
@@ -96,7 +97,7 @@ def main(image, version):
         if name != GUIDE_TOOL:
             assert f"first call {GUIDE_TOOL}" in tool["description"]
     assert tools["lark_docs_update"]["annotations"]["destructiveHint"]
-    for name in ("lark_docs_fetch", "lark_docs_update"):
+    for name in DOC_TOOLS:
         assert GUIDE_TOOL in tools[name]["description"] and DOC_SKILL in tools[name]["description"]
 
     listed = responses[3]["result"]
@@ -167,6 +168,40 @@ def main(image, version):
         envelope = json.loads(tool_result["stdout"])
         assert envelope["dry_run"] and envelope["data"]["api"][0]["url"].endswith(suffix)
 
+    doc_requests = [
+        requests[0], requests[2], requests[3], raw,
+        rpc(26, "tools/call", {"name": GUIDE_TOOL, "arguments": {"skill": "lark-doc"}}),
+        rpc(27, "tools/call", {"name": "lark_cmd_docs", "arguments": {"argv": ["+create", "--help"]}}),
+        rpc(28, "tools/call", {"name": "lark_docs_create", "arguments": {
+            "title": "Plan & Q1", "content": "Text <example>", "parent_token": "FolderToken", "dry_run": True,
+        }}),
+        rpc(29, "tools/call", {"name": "lark_docs_search", "arguments": {
+            "query": "项目", "page_size": 5, "dry_run": True,
+        }}),
+    ]
+    doc_responses = docker(
+        "run", "--rm", "--network", "none", "-i", "-e", "LARK_MCP_DOCS_ONLY=1",
+        "-e", "LARKSUITE_CLI_APP_ID=dry-run", "-e", "LARKSUITE_CLI_APP_SECRET=dry-run-secret",
+        "-e", "LARKSUITE_CLI_USER_ACCESS_TOKEN=dry-run-user-token", image,
+        input="".join(json.dumps(item) + "\n" for item in doc_requests),
+    )
+    by_id = {item["id"]: item for item in map(json.loads, doc_responses.splitlines())}
+    assert "extensions" not in by_id[1]["result"]["capabilities"]
+    assert {tool["name"] for tool in by_id[2]["result"]["tools"]} == DOC_TOOLS
+    assert by_id[3]["error"]["code"] == -32601
+    for blocked in (20, 26, 27):
+        assert by_id[blocked]["error"]["code"] == -32602
+    create = json.loads(by_id[28]["result"]["content"][0]["text"])
+    assert create["ok"] and create["dry_run"] and create["identity"] == "user"
+    create_body = create["data"]["api"][0]["body"]
+    assert create_body["parent_token"] == "FolderToken"
+    assert create_body["content"] == "<title>Plan &amp; Q1</title>\n<p>Text &lt;example&gt;</p>"
+    search = json.loads(by_id[29]["result"]["content"][0]["text"])
+    assert search["ok"] and search["dry_run"] and search["identity"] == "user"
+    search_body = search["data"]["api"][0]["body"]
+    assert search_body["query"] == "项目" and search_body["page_size"] == 5
+    assert search_body["doc_filter"]["doc_types"] == search_body["wiki_filter"]["doc_types"] == ["DOCX"]
+
     for binary in ("git", "node", "npm"):
         assert docker("run", "--rm", "--network", "none", "--entrypoint", binary, image, "--version").strip()
 
@@ -206,7 +241,7 @@ def main(image, version):
         assert "Usage:" in output
     finally:
         docker("rm", "-f", container)
-    print(f"Verified Lark CLI {version}, all {len(command_groups)} native command groups, stdio and HTTP, typed and raw calls, file transfer, background jobs, and MCP Skills")
+    print(f"Verified Lark CLI {version}, all {len(command_groups)} native command groups, stdio and HTTP, document-only tool isolation, typed and raw calls, file transfer, background jobs, and MCP Skills")
 
 
 if __name__ == "__main__":

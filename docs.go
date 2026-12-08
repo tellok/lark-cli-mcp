@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,9 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
+	createTool = "lark_docs_create"
+	searchTool = "lark_docs_search"
 	fetchTool  = "lark_docs_fetch"
 	updateTool = "lark_docs_update"
 	maxText    = 96 << 10
@@ -34,6 +36,28 @@ func documentTools() []M {
 	doc := textField("A /docx/ or /wiki/ URL, or its document token.", 2048)
 	revision := M{"type": "integer", "minimum": -1, "description": "Document revision ID. Omit for the latest revision."}
 	return []M{
+		{
+			"name":        createTool,
+			"description": "Create a Feishu or Lark cloud document as the authorized user. Supply a title and optional plain-text paragraphs. Omit parent_token to use the CLI's default destination.",
+			"inputSchema": M{"type": "object", "additionalProperties": false, "required": []string{"title"}, "properties": M{
+				"title":        textField("Document title.", 255),
+				"content":      textField("Optional plain text with newline-separated paragraphs.", maxText),
+				"parent_token": textField("Optional destination folder or Wiki node token.", 128),
+				"dry_run":      M{"type": "boolean", "description": "Preview the CLI request."},
+			}},
+			"annotations": M{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+		},
+		{
+			"name":        searchTool,
+			"description": "Search cloud documents (Docx) by keyword using the authorized user's access. Use the returned page_token to continue the same search.",
+			"inputSchema": M{"type": "object", "additionalProperties": false, "required": []string{"query"}, "properties": M{
+				"query":      textField("Search keyword, up to 30 Unicode characters.", 30),
+				"page_size":  M{"type": "integer", "minimum": 1, "maximum": 20, "default": 15},
+				"page_token": textField("Pagination token from the previous result.", 1024),
+				"dry_run":    M{"type": "boolean", "description": "Preview the search request."},
+			}},
+			"annotations": M{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
+		},
 		{
 			"name":        fetchTool,
 			"description": "Read a Feishu or Lark cloud document as the authorized user. Use outline, section, range, or keyword to limit the result.",
@@ -63,6 +87,20 @@ func documentTools() []M {
 			"annotations": M{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
 		},
 	}
+}
+
+type createArgs struct {
+	Title       string `json:"title"`
+	Content     string `json:"content"`
+	ParentToken string `json:"parent_token"`
+	DryRun      bool   `json:"dry_run"`
+}
+
+type searchArgs struct {
+	Query     string `json:"query"`
+	PageSize  *int   `json:"page_size"`
+	PageToken string `json:"page_token"`
+	DryRun    bool   `json:"dry_run"`
 }
 
 type fetchArgs struct {
@@ -129,6 +167,50 @@ func revisionFlag(argv []string, revision *int64) ([]string, error) {
 		return nil, errors.New("revision_id must be at least -1")
 	}
 	return appendFlag(argv, "revision-id", strconv.FormatInt(*revision, 10)), nil
+}
+
+func (p createArgs) commandLine() ([]string, string, error) {
+	title := strings.TrimSpace(p.Title)
+	if title == "" || utf8.RuneCountInString(title) > 255 || strings.ContainsAny(title, "\x00\r\n") {
+		return nil, "", errors.New("title must be a single line of at most 255 characters")
+	}
+	if len(p.Content) > maxText || strings.ContainsRune(p.Content, 0) {
+		return nil, "", errors.New("content must be plain text within the size limit")
+	}
+	if p.ParentToken != "" && !documentToken.MatchString(p.ParentToken) {
+		return nil, "", errors.New("invalid parent_token")
+	}
+	argv := []string{"docs", "+create", "--as=user", "--doc-format=xml", "--title=" + title}
+	argv = appendFlag(argv, "parent-token", p.ParentToken)
+	if p.DryRun {
+		argv = append(argv, "--dry-run")
+	}
+	if strings.TrimSpace(p.Content) == "" {
+		return argv, "", nil
+	}
+	return append(argv, "--content=-"), paragraphsXML(p.Content), nil
+}
+
+func (p searchArgs) commandLine() ([]string, error) {
+	query := strings.TrimSpace(p.Query)
+	if query == "" || utf8.RuneCountInString(query) > 30 || strings.ContainsAny(query, "\x00\r\n") {
+		return nil, errors.New("query must be a single line of at most 30 characters")
+	}
+	if len(p.PageToken) > 1024 || strings.ContainsAny(p.PageToken, "\x00\r\n") {
+		return nil, errors.New("invalid page_token")
+	}
+	argv := []string{"drive", "+search", "--as=user", "--format=json", "--doc-types=docx", "--query=" + query}
+	argv = appendFlag(argv, "page-token", p.PageToken)
+	if p.PageSize != nil {
+		if *p.PageSize < 1 || *p.PageSize > 20 {
+			return nil, errors.New("page_size must be between 1 and 20")
+		}
+		argv = appendFlag(argv, "page-size", strconv.Itoa(*p.PageSize))
+	}
+	if p.DryRun {
+		argv = append(argv, "--dry-run")
+	}
+	return argv, nil
 }
 
 func (p fetchArgs) commandLine() ([]string, error) {
@@ -201,33 +283,50 @@ func (p updateArgs) commandLine() ([]string, string, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, "", errors.New("block content must not be empty")
 	}
-	var body strings.Builder
-	for _, line := range strings.Split(text, "\n") {
-		fmt.Fprintf(&body, "<p>%s</p>", html.EscapeString(line))
-	}
 	argv = append(argv, "--doc-format=xml")
 	argv, err := revisionFlag(argv, p.Revision)
-	return argv, body.String(), err
+	return argv, paragraphsXML(text), err
+}
+
+func paragraphsXML(text string) string {
+	var body strings.Builder
+	for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		fmt.Fprintf(&body, "<p>%s</p>", html.EscapeString(line))
+	}
+	return body.String()
 }
 
 func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMessage) M {
-	decoder := json.NewDecoder(bytes.NewReader(args))
-	decoder.DisallowUnknownFields()
 	var argv []string
 	var stdin string
 	var err error
-	if name == fetchTool {
+	switch name {
+	case createTool:
+		var p createArgs
+		if decodeArgs(args, &p) != nil {
+			return toolResult("invalid create arguments", true)
+		}
+		argv, stdin, err = p.commandLine()
+	case searchTool:
+		var p searchArgs
+		if decodeArgs(args, &p) != nil {
+			return toolResult("invalid search arguments", true)
+		}
+		argv, err = p.commandLine()
+	case fetchTool:
 		var p fetchArgs
-		if decoder.Decode(&p) != nil {
+		if decodeArgs(args, &p) != nil {
 			return toolResult("invalid fetch arguments", true)
 		}
 		argv, err = p.commandLine()
-	} else {
+	case updateTool:
 		var p updateArgs
-		if decoder.Decode(&p) != nil {
+		if decodeArgs(args, &p) != nil {
 			return toolResult("invalid update arguments", true)
 		}
 		argv, stdin, err = p.commandLine()
+	default:
+		return toolResult("unknown document tool", true)
 	}
 	if err != nil {
 		return toolResult(err.Error(), true)

@@ -33,10 +33,11 @@ type request struct {
 }
 
 type adapter struct {
-	bin     string
-	skills  *skillPack
-	catalog cliCatalog
-	jobs    *cliJobs
+	bin           string
+	skills        *skillPack
+	catalog       cliCatalog
+	jobs          *cliJobs
+	documentsOnly bool
 }
 
 func protocolSupported(v string) bool {
@@ -64,7 +65,7 @@ func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
 			"capabilities":    caps,
 			"serverInfo":      M{"name": serverName, "version": version},
 		}
-		if a.skills != nil {
+		if a.skills != nil && !a.documentsOnly {
 			caps["resources"] = M{}
 			caps["extensions"] = M{skillsExtension: M{}}
 			result["instructions"] = "Use lark_cli_help or lark_cli_schema_list to discover commands. Read lark-shared and the skill for the selected domain via MCP Skills or lark_get_skill_guide."
@@ -73,9 +74,16 @@ func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
 	case "ping":
 		return M{}, 0, ""
 	case "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read":
+		if a.documentsOnly {
+			return nil, -32601, "method not found"
+		}
 		return a.skills.rpc(r)
 	case "tools/list":
-		return M{"tools": a.skills.guideDescriptions(append(documentTools(), a.cliTools()...))}, 0, ""
+		tools := documentTools()
+		if !a.documentsOnly {
+			tools = a.skills.guideDescriptions(append(tools, a.cliTools()...))
+		}
+		return M{"tools": tools}, 0, ""
 	case "tools/call":
 		var p struct {
 			Name      string
@@ -85,16 +93,18 @@ func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
 			return nil, -32602, "invalid tool parameters"
 		}
 		switch p.Name {
-		case fetchTool, updateTool:
+		case createTool, searchTool, fetchTool, updateTool:
 			return a.callDocument(ctx, p.Name, p.Arguments), 0, ""
-		case guideName:
-			if a.skills != nil {
-				var args M
-				if len(p.Arguments) > 0 && json.Unmarshal(p.Arguments, &args) != nil {
-					return toolResult("expected a guide arguments object", true), 0, ""
-				}
-				return a.skills.guide(args), 0, ""
+		}
+		if a.documentsOnly {
+			return nil, -32602, "unknown tool"
+		}
+		if p.Name == guideName && a.skills != nil {
+			var args M
+			if len(p.Arguments) > 0 && json.Unmarshal(p.Arguments, &args) != nil {
+				return toolResult("expected a guide arguments object", true), 0, ""
 			}
+			return a.skills.guide(args), 0, ""
 		}
 		if response, ok := a.callCLITool(ctx, p.Name, p.Arguments); ok {
 			return response, 0, ""
@@ -167,9 +177,9 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	a := &adapter{bin: cliPath, jobs: newCLIJobs(ctx)}
+	a := &adapter{bin: cliPath, jobs: newCLIJobs(ctx), documentsOnly: os.Getenv("LARK_MCP_DOCS_ONLY") == "1"}
 	defer a.jobs.close()
-	if path := os.Getenv("LARK_MCP_SKILLS"); path != "" {
+	if path := os.Getenv("LARK_MCP_SKILLS"); path != "" && !a.documentsOnly {
 		file, err := os.Open(path)
 		if err != nil {
 			return err
@@ -180,11 +190,13 @@ func run(args []string) error {
 			return fmt.Errorf("load upstream Lark CLI skills: %w", err)
 		}
 	}
-	domains, err := discoverCLI(ctx, a.bin)
-	if err != nil {
-		log.Print(err)
+	if !a.documentsOnly {
+		domains, err := discoverCLI(ctx, a.bin)
+		if err != nil {
+			log.Print(err)
+		}
+		a.catalog.domains = domains
 	}
-	a.catalog.domains = domains
 	if len(args) == 1 {
 		return runHTTP(ctx, a)
 	}
