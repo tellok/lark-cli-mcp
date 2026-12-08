@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func fakeCLI(t *testing.T, script string) string {
@@ -52,6 +53,89 @@ esac
 	methods := result["methods"].([]cliMethodSummary)
 	if result["total"] != 2 || result["next_cursor"] != 1 || methods[0].Method != "mail.user_mailbox.messages.get" {
 		t.Fatalf("unexpected schema page: %#v", result)
+	}
+}
+
+func TestCommandDescriptionUsesSchemaAndPointsToSkill(t *testing.T) {
+	upstreamDescription := "Read an event. Keep paging while `page_token` changes.\n\nParameters:\n" +
+		"- `page_token`: Repeated cursor description.\n- **--page-size** (int): Repeated size description.\n" +
+		"- data.items.operation：Repeated nested description.\n\n" + strings.Repeat("长描述", 240)
+	upstreamSchema, err := json.Marshal(M{
+		"name": "calendar events get", "description": upstreamDescription,
+		"inputSchema": M{"type": "object", "properties": M{
+			"params": M{"properties": M{"page_token": M{"type": "string"}, "page_size": M{"type": "integer", "flag": "--page-size"}}},
+			"data":   M{"properties": M{"items": M{"items": M{"properties": M{"operation": M{"type": "string"}}}}}},
+		}},
+		"outputSchema": M{"type": "object", "properties": M{"event_id": M{"type": "string"}}},
+		"_meta":        M{"scopes": []string{"calendar:calendar.event:read"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := fakeCLI(t, `
+case "$1" in
+schema)
+    if [ "$#" = 1 ]; then
+        cat <<'SCHEMA'
+[`+string(upstreamSchema)+`]
+SCHEMA
+    else
+        cat <<'SCHEMA'
+`+string(upstreamSchema)+`
+SCHEMA
+    fi
+    ;;
+calendar)
+    cat <<'HELP'
+Read an event; --page-size count; newest first.
+--page-size: Repeated help description.
+
+Flags:
+  --page-size int      Limit the result.
+HELP
+    ;;
+*) exit 2 ;;
+esac
+`)
+	a := &adapter{bin: bin, skills: &skillPack{index: map[string]skillEntry{
+		skillRoot + "lark-calendar/SKILL.md": {},
+	}}}
+	ctx := context.Background()
+	reply, _ := a.callCLITool(ctx, cliSchemaGetTool, json.RawMessage(`{"method":"calendar.events.get"}`))
+	var displayed, original map[string]json.RawMessage
+	if json.Unmarshal([]byte(reply["structuredContent"].(M)["stdout"].(string)), &displayed) != nil ||
+		json.Unmarshal(upstreamSchema, &original) != nil {
+		t.Fatal("invalid schema JSON")
+	}
+	for _, key := range []string{"name", "inputSchema", "outputSchema", "_meta"} {
+		if string(displayed[key]) != string(original[key]) {
+			t.Fatalf("schema field %s changed", key)
+		}
+	}
+	var description string
+	if err := json.Unmarshal(displayed["description"], &description); err != nil {
+		t.Fatal(err)
+	}
+	guideHint := `first call lark_get_skill_guide with skill="lark-calendar"`
+	if !utf8.ValidString(description) || utf8.RuneCountInString(description) > maxDescriptionRunes ||
+		!strings.Contains(description, guideHint) || !strings.Contains(description, "Keep paging while `page_token` changes.") ||
+		!strings.Contains(description, "…") || strings.Contains(description, "Repeated") || strings.Contains(description, "Parameters:") {
+		t.Fatalf("bad displayed description: %q", description)
+	}
+	list := a.listCLISchemas(ctx, nil)["structuredContent"].(M)["methods"].([]cliMethodSummary)
+	if len(list) != 1 || list[0].Description != description {
+		t.Fatalf("schema listing disagrees with detail: %+v", list)
+	}
+	raw, _ := a.callCLITool(ctx, cliSchemaGetTool, json.RawMessage(`{"method":"calendar.events.get","raw":true}`))
+	if stdout := raw["structuredContent"].(M)["stdout"]; stdout != string(upstreamSchema)+"\n" {
+		t.Fatal("raw schema differs from the official CLI output")
+	}
+	help, _ := a.callCLITool(ctx, cliHelpTool, json.RawMessage(`{"command":["calendar","events","get"]}`))
+	helper := help["structuredContent"].(M)
+	if desc := helper["description"].(string); !strings.Contains(desc, guideHint) ||
+		!strings.Contains(desc, "Read an event; newest first.") || strings.Contains(desc, "Repeated") || strings.Contains(desc, "--page-size") ||
+		!strings.Contains(helper["stdout"].(string), "Repeated help description.") {
+		t.Fatalf("bad help result: %+v", helper)
 	}
 }
 

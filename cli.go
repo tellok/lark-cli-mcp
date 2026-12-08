@@ -102,7 +102,7 @@ func (a *adapter) cliTools() []M {
 	jobID := textField("Job ID returned by a background command.", 32)
 	cursor := M{"type": "integer", "minimum": 0, "description": "Byte offset returned by the previous poll."}
 	tools := []M{
-		{"name": cliHelpTool, "description": "Read the upstream Lark CLI help for a command path. Omit command to discover all root commands.",
+		{"name": cliHelpTool, "description": "Read the upstream Lark CLI help and a short description for a command path. Omit command to discover all root commands.",
 			"inputSchema": M{"type": "object", "additionalProperties": false, "properties": M{
 				"command": M{"type": "array", "items": textField("One command or subcommand name.", 128), "maxItems": 8},
 			}}, "annotations": readOnly},
@@ -112,9 +112,10 @@ func (a *adapter) cliTools() []M {
 				"cursor": M{"type": "integer", "minimum": 0},
 				"limit":  M{"type": "integer", "minimum": 1, "maximum": 100},
 			}}, "annotations": readOnly},
-		{"name": cliSchemaGetTool, "description": "Read the upstream schema for one typed API method, including params, scopes and response types.",
+		{"name": cliSchemaGetTool, "description": "Read one typed API method's input schema, output schema, scopes and short description. Use raw for the original CLI schema.",
 			"inputSchema": M{"type": "object", "additionalProperties": false, "required": []string{"method"}, "properties": M{
 				"method": textField("Dotted method name, for example calendar.events.get.", 256),
+				"raw":    M{"type": "boolean", "description": "Return the original official CLI schema output."},
 			}}, "annotations": readOnly},
 		{"name": cliCallTool, "description": "Run any official Lark CLI command with its native argument array. Read lark_cli_help or lark_cli_schema_get for exact flags. Use a relevant lark_cmd_* tool when available.",
 			"inputSchema": arguments(true), "annotations": cliAnnotations},
@@ -158,15 +159,22 @@ func (a *adapter) callCLITool(ctx context.Context, name string, raw json.RawMess
 				return toolResult("command must contain only command names", true), true
 			}
 		}
-		return a.runCLIInspection(ctx, append(args.Command, "--help")), true
+		return a.cliHelpResult(args.Command, a.runCLIInspection(ctx, append(args.Command, "--help"))), true
 	case cliSchemaListTool:
 		return a.listCLISchemas(ctx, raw), true
 	case cliSchemaGetTool:
-		var args struct{ Method string }
+		var args struct {
+			Method string
+			Raw    bool
+		}
 		if decodeArgs(raw, &args) != nil || len(args.Method) > 256 || !cliMethod.MatchString(args.Method) {
 			return toolResult("method must be a dotted upstream API method name", true), true
 		}
-		return a.runCLIInspection(ctx, []string{"schema", args.Method}), true
+		out := a.runCLIInspection(ctx, []string{"schema", args.Method})
+		if !args.Raw {
+			out = a.describeCLISchema(out)
+		}
+		return cliSummary(out, nil, nil), true
 	case cliCallTool:
 		return a.callNativeCLI(ctx, "", raw), true
 	case cliJobPollTool, cliJobCancelTool:
@@ -182,10 +190,10 @@ func (a *adapter) callCLITool(ctx context.Context, name string, raw json.RawMess
 	return nil, false
 }
 
-func (a *adapter) runCLIInspection(ctx context.Context, argv []string) M {
+func (a *adapter) runCLIInspection(ctx context.Context, argv []string) cliOutput {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return cliSummary(runCLI(ctx, a.bin, argv, "", "", maxOutput), nil, nil)
+	return runCLI(ctx, a.bin, argv, "", "", maxOutput)
 }
 
 func (a *adapter) listCLISchemas(ctx context.Context, raw json.RawMessage) M {
@@ -205,12 +213,15 @@ func (a *adapter) listCLISchemas(ctx context.Context, raw json.RawMessage) M {
 	defer a.catalog.mu.Unlock()
 	if a.catalog.methods == nil {
 		result := runCLI(ctx, a.bin, []string{"schema"}, "", "", maxSchemaOutput)
-		var methods []cliMethodSummary
-		if result.err != nil || result.stdout.overflow || json.Unmarshal(result.stdout.Bytes(), &methods) != nil || len(methods) == 0 {
+		var upstream []cliMethodDescription
+		if result.err != nil || result.stdout.overflow || json.Unmarshal(result.stdout.Bytes(), &upstream) != nil || len(upstream) == 0 {
 			return toolResult("could not read the official CLI schema. Use lark_cli_help to inspect command groups.", true)
 		}
-		for i := range methods {
-			methods[i].Method = strings.Join(strings.Fields(methods[i].Name), ".")
+		methods := make([]cliMethodSummary, 0, len(upstream))
+		for _, method := range upstream {
+			methods = append(methods, cliMethodSummary{
+				Name: method.Name, Method: strings.Join(strings.Fields(method.Name), "."), Description: method.compact(a.skills),
+			})
 		}
 		sort.Slice(methods, func(i, j int) bool { return methods[i].Name < methods[j].Name })
 		a.catalog.methods = methods
@@ -443,7 +454,7 @@ func addCLIStream(result M, name string, data []byte) {
 	}
 }
 
-func cliSummary(out cliOutput, files map[string][]byte, fileErrors []string) M {
+func cliResultFields(out cliOutput) M {
 	result := M{"exit_code": out.exitCode, "timed_out": out.timedOut,
 		"stdout_truncated": out.stdout.overflow, "stderr_truncated": out.stderr.overflow}
 	addCLIStream(result, "stdout", out.stdout.Bytes())
@@ -451,6 +462,11 @@ func cliSummary(out cliOutput, files map[string][]byte, fileErrors []string) M {
 	if out.err != nil && out.exitCode < 0 {
 		result["process_error"] = out.err.Error()
 	}
+	return result
+}
+
+func cliSummary(out cliOutput, files map[string][]byte, fileErrors []string) M {
+	result := cliResultFields(out)
 	if len(files) > 0 {
 		result["files"] = files
 	}

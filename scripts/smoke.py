@@ -75,6 +75,8 @@ def main(image, version):
             "argv": ["qrcode", "https://example.com/device?code=fixture", "--output", "result.png"],
             "read_files": ["result.png"],
         }}),
+        rpc(24, "tools/call", {"name": "lark_cli_schema_get", "arguments": {"method": "calendar.events.get", "raw": True}}),
+        rpc(25, "tools/call", {"name": "lark_cli_help", "arguments": {"command": ["im", "+chat-create"]}}),
     ]
     payload = "".join(json.dumps(item) + "\n" for item in requests)
     results = [json.loads(line) for line in docker("run", "--rm", "--network", "none", "-i", image, input=payload).splitlines()]
@@ -89,6 +91,10 @@ def main(image, version):
                           "lark_cli_job_poll", "lark_cli_job_cancel"} | {"lark_cmd_" + name for name in command_groups}
     assert tools[GUIDE_TOOL]["annotations"]["readOnlyHint"]
     assert tools[GUIDE_TOOL]["description"].startswith("CALL THIS FIRST")
+    for name, tool in tools.items():
+        assert len(tool["description"]) <= 512
+        if name != GUIDE_TOOL:
+            assert f"first call {GUIDE_TOOL}" in tool["description"]
     assert tools["lark_docs_update"]["annotations"]["destructiveHint"]
     for name in ("lark_docs_fetch", "lark_docs_update"):
         assert GUIDE_TOOL in tools[name]["description"] and DOC_SKILL in tools[name]["description"]
@@ -111,12 +117,23 @@ def main(image, version):
     assert responses[12]["result"]["isError"]
     assert json.loads(responses[12]["result"]["content"][0]["text"])["error"]["subtype"] == "not_configured"
     assert responses[13]["result"]["isError"]
-    assert "--chat-id" in responses[15]["result"]["structuredContent"]["stdout"]
+    shortcut_help = responses[15]["result"]["structuredContent"]
+    assert "--chat-id" in shortcut_help["stdout"]
+    assert f'first call {GUIDE_TOOL} with skill="lark-im"' in shortcut_help["description"]
+    chat_create_help = responses[25]["result"]["structuredContent"]
+    assert "--chat-mode" in chat_create_help["stdout"] and "--chat-mode" not in chat_create_help["description"]
     listed_methods = responses[16]["result"]["structuredContent"]
     assert listed_methods["total"] > 2 and listed_methods["next_cursor"] == 2
     assert all(m["method"].startswith("mail.user_mailbox.messages") for m in listed_methods["methods"])
+    assert all(f'first call {GUIDE_TOOL} with skill="lark-mail"' in m["description"] for m in listed_methods["methods"])
     schema = json.loads(responses[17]["result"]["structuredContent"]["stdout"])
+    raw_schema = json.loads(responses[24]["result"]["structuredContent"]["stdout"])
     assert schema["name"] == "calendar events get"
+    assert f'first call {GUIDE_TOOL} with skill="lark-calendar"' in schema["description"]
+    assert GUIDE_TOOL not in raw_schema["description"]
+    assert {k: v for k, v in schema.items() if k != "description"} == {
+        k: v for k, v in raw_schema.items() if k != "description"
+    }
     returned_file = responses[18]["result"]["structuredContent"]["files"]["result.png"]
     assert base64.b64decode(returned_file).startswith(b"\x89PNG\r\n\x1a\n")
 

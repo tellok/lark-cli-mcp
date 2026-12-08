@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"sort"
@@ -165,7 +166,7 @@ func (p *skillPack) guideTool() M {
 		names = append(names, entry.Frontmatter["name"].(string))
 	}
 	return M{"name": guideName,
-		"description": "CALL THIS FIRST if the client lacks native MCP Skills. Read lark-shared and the skill matching the selected command. Call without arguments to list skills, with skill to read SKILL.md, or with skill and file to read a referenced text file. This tool only reads the published skill bundle.",
+		"description": "CALL THIS FIRST if you have not loaded the relevant guide through MCP Skills. Pass the skill named in the command description. Omit skill to list the guides, omit file to read SKILL.md, or pass file to read a relevant reference. This tool reads the published skill bundle.",
 		"inputSchema": M{"type": "object", "additionalProperties": false, "properties": M{
 			"skill": M{"type": "string", "enum": names, "description": "Official skill name; omit to list bundled skill names."},
 			"file":  M{"type": "string", "maxLength": 512, "description": "Exact bundled relative path. Default: SKILL.md."}}},
@@ -203,35 +204,44 @@ func (p *skillPack) guide(args M) M {
 	return toolResult(string(b), false)
 }
 
-func (p *skillPack) guideDescriptions(names []M) []M {
+func (p *skillPack) guideHint(tool string) string {
 	if p == nil {
-		return names
+		return ""
 	}
-	out := make([]M, 0, len(names)+1)
-	for _, t := range names {
-		entry := make(M, len(t)+1)
-		for k, v := range t {
-			entry[k] = v
+	skill := sharedSkill
+	switch tool {
+	case fetchTool, updateTool, cliDomainPrefix + "docs":
+		skill = "lark-doc"
+	case cliDomainPrefix + "api", cliDomainPrefix + "schema", cliSchemaGetTool, cliSchemaListTool:
+		skill = "lark-openapi-explorer"
+	default:
+		if domain, ok := strings.CutPrefix(tool, cliDomainPrefix); ok {
+			skill = "lark-" + domain
 		}
-		skill := sharedSkill
+	}
+	if _, ok := p.index[skillRoot+skill+"/SKILL.md"]; !ok {
+		skill = sharedSkill
+	}
+	return fmt.Sprintf("Before use, load the official skill %s%s/SKILL.md via MCP Skills, or first call %s with skill=%q.", skillRoot, skill, guideName, skill)
+}
+
+func (p *skillPack) guideDescriptions(tools []M) []M {
+	out := make([]M, 0, len(tools)+1)
+	for _, tool := range tools {
+		entry := maps.Clone(tool)
 		name, _ := entry["name"].(string)
-		switch name {
-		case fetchTool, updateTool, cliDomainPrefix + "docs":
-			skill = "lark-doc"
-		case cliDomainPrefix + "api", cliSchemaGetTool, cliSchemaListTool:
-			skill = "lark-openapi-explorer"
-		default:
-			if domain, ok := strings.CutPrefix(name, cliDomainPrefix); ok {
-				skill = "lark-" + domain
-			}
-		}
-		if _, ok := p.index[skillRoot+skill+"/SKILL.md"]; !ok {
-			skill = sharedSkill
-		}
 		desc, _ := entry["description"].(string)
-		entry["description"] = strings.TrimSpace(desc + fmt.Sprintf(
-			"\n\nRead the official Lark CLI skill %s%s/SKILL.md, or call %s with skill=%q in a tool-only client.", skillRoot, skill, guideName, skill))
+		schema, _ := entry["inputSchema"].(M)
+		properties, _ := schema["properties"].(M)
+		parameters := make(map[string]bool, len(properties))
+		for name := range properties {
+			parameters[name] = true
+		}
+		entry["description"] = compactDescription(desc, parameters, p.guideHint(name))
 		out = append(out, entry)
 	}
-	return append(out, p.guideTool())
+	if p != nil {
+		out = append(out, p.guideTool())
+	}
+	return out
 }

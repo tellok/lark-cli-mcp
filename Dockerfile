@@ -2,7 +2,7 @@
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS adapter
 ARG TARGETOS TARGETARCH LARK_VERSION
 WORKDIR /src
-COPY go.mod main.go docs.go http.go skills.go cli.go cli_jobs.go process_unix.go process_other.go ./
+COPY go.mod main.go docs.go http.go skills.go descriptions.go cli.go cli_jobs.go process_unix.go process_other.go ./
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w -X main.version=$LARK_VERSION -X main.cliVersion=$LARK_VERSION" \
     -o /out/lark-cli-mcp .

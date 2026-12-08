@@ -17,6 +17,8 @@
 
 在 Gateway 的工具名单中按场景启用对应工具。例如只使用日历时启用 `lark_cmd_calendar`、帮助和 guide。通用的 `lark_cli_call` 可跨命令组，适合需要完整 CLI 权限的客户端。实际访问仍由飞书应用权限和当前 CLI 身份决定。
 
+MCP 展示的描述最多 512 字符，去掉已在输入 Schema 中定义的同名参数条目，并在末尾提示先读取对应的官方 skill。`lark_cli_schema_get` 支持 `raw: true` 返回官方 Schema 原文。`lark_cli_help` 在 `description` 提供简短说明，在 `stdout` 提供完整官方帮助。
+
 ### 调用示例
 
 ```json
