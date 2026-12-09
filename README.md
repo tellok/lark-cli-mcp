@@ -92,7 +92,9 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 ## 版本与发布
 
-发布工作流每天约 03:37（UTC+8）检查 [官方稳定 Release](https://github.com/larksuite/cli/releases/latest)，也支持手动运行和 `lark-cli-published` 仓库事件。已有同版本的 Release 时自动检查跳过。适配器更新需要沿用同一个上游版本时，可手动勾选 `rebuild`，更新对应的 GitHub tag、Release 和 OCI 标签。构建验证官方二进制校验和、skill Git commit 和许可证，双架构分别验证 MCP 协议、原生命令调用、后台任务和 skill 读取后再发布。
+适配器改动推送到 `main` 并通过 CI 后，会用最新的官方稳定 CLI 版本自动重建镜像，更新对应的 Git tag、GitHub Release 和 GHCR 标签。只改 `README.md` 时跳过发布。构建验证官方二进制校验和、skill Git commit 和许可证，双架构分别验证 MCP 协议、原生命令调用、后台任务和 skill 读取后再发布。
+
+发布工作流每天约 03:37（UTC+8）检查 [官方稳定 Release](https://github.com/larksuite/cli/releases/latest)，发现新版本时自动构建和发布。已有同版本的 Release 时，定时检查跳过构建。手动运行可勾选 `rebuild` 重新发布同版本，也可以用 `lark-cli-published` 仓库事件触发版本检查。
 
 GHCR 的 `vX.Y.Z`、`X.Y.Z` 和 `latest` 指向同一多架构镜像。仓库 Release 使用同一个上游版本号，附上游发布说明和按 digest 固定的 `lark-cli.yaml`。 [发布流水线](https://github.com/tellok/lark-cli-mcp/actions/workflows/publish.yml)
 

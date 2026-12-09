@@ -7,10 +7,30 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    outputs:
+      rebuild: ${{ steps.changes.outputs.rebuild }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check for adapter changes
+        id: changes
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          rebuild=true
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- . ':(exclude)README.md'; then
+              rebuild=false
+            else
+              status=$?
+              [[ "$status" == 1 ]] || exit "$status"
+            fi
+          fi
+          echo "rebuild=$rebuild" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -24,3 +44,13 @@ jobs:
         run: |
           sh -n scripts/fetch-cli.sh
           python3 -m py_compile scripts/package_skills.py scripts/smoke.py
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.outputs.rebuild == 'true'
+    needs: test
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      rebuild: true

@@ -10,13 +10,19 @@ on:
         default: false
   repository_dispatch:
     types: [lark-cli-published]
+  workflow_call:
+    inputs:
+      rebuild:
+        description: Replace the existing release for the same upstream version
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: lark-cli-release
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   resolve:
@@ -55,7 +61,7 @@ jobs:
           case "$status" in
             200)
               publish=false
-              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REBUILD" == true ]]; then
+              if [[ "$REBUILD" == true ]]; then
                 jq -e '.immutable != true' "$release_info" >/dev/null
                 previous_commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
                   --jq '.object | select(.type == "commit") | .sha')
@@ -66,6 +72,26 @@ jobs:
             404) publish=true ;;
             *) echo "Could not check the downstream release (HTTP $status)" >&2; exit 1 ;;
           esac
+
+          # Tests can finish out of order. Keep older runs from replacing a newer adapter.
+          if [[ "$publish" == true && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            published_ref=$previous_commit
+            if [[ -z "$published_ref" ]]; then
+              published_ref=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq \
+                'first(.[] | select(.draft == false and .prerelease == false) | .tag_name) // empty')
+            fi
+            if [[ -n "$published_ref" ]]; then
+              relationship=$(gh api "repos/$GITHUB_REPOSITORY/compare/$published_ref...$GITHUB_SHA" --jq .status)
+              case "$relationship" in
+                ahead|identical) ;;
+                behind|diverged)
+                  echo "Skipping adapter $GITHUB_SHA ($relationship relative to $published_ref)"
+                  publish=false
+                  ;;
+                *) echo "Unexpected adapter comparison: $relationship" >&2; exit 1 ;;
+              esac
+            fi
+          fi
           {
             echo "version=$version"
             echo "tag=$tag"
