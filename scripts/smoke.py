@@ -17,7 +17,10 @@ GUIDE_TOOL = "lark_get_skill_guide"
 DOC_SKILL = "skill://lark-cli-mcp/lark-doc/SKILL.md"
 DOC_REFERENCE = "skill://lark-cli-mcp/lark-doc/references/lark-doc-fetch.md"
 FAKE_DOC = "https://example.feishu.cn/wiki/WikiDocTokenTest"
-DOC_TOOLS = {"lark_docs_create", "lark_docs_search", "lark_docs_fetch", "lark_docs_update", "lark_docs_delete"}
+DOC_TOOLS = {
+    "lark_docs_create", "lark_docs_search", "lark_docs_fetch", "lark_docs_update", "lark_docs_delete",
+    "lark_docs_history_list",
+}
 
 
 def docker(*args, input=None):
@@ -78,6 +81,7 @@ def main(image, version):
         }}),
         rpc(24, "tools/call", {"name": "lark_cli_schema_get", "arguments": {"method": "calendar.events.get", "raw": True}}),
         rpc(25, "tools/call", {"name": "lark_cli_help", "arguments": {"command": ["im", "+chat-create"]}}),
+        rpc(32, "tools/call", {"name": "lark_docs_history_list", "arguments": {"doc": FAKE_DOC}}),
     ]
     payload = "".join(json.dumps(item) + "\n" for item in requests)
     results = [json.loads(line) for line in docker("run", "--rm", "--network", "none", "-i", image, input=payload).splitlines()]
@@ -97,6 +101,12 @@ def main(image, version):
         if name != GUIDE_TOOL:
             assert f"first call {GUIDE_TOOL}" in tool["description"]
     assert tools["lark_docs_update"]["annotations"]["destructiveHint"]
+    history_tool = tools["lark_docs_history_list"]
+    assert history_tool["annotations"]["readOnlyHint"] and not history_tool["annotations"]["destructiveHint"]
+    history_fields = history_tool["outputSchema"]["properties"]["entries"]["items"]["properties"]
+    assert {"revision_id", "editor_ids", "edit_time"} <= set(history_fields)
+    assert responses[32]["result"]["isError"]
+    assert json.loads(responses[32]["result"]["content"][0]["text"])["error"]["subtype"] == "not_configured"
     for name in DOC_TOOLS:
         assert GUIDE_TOOL in tools[name]["description"] and DOC_SKILL in tools[name]["description"]
 
@@ -208,6 +218,19 @@ def main(image, version):
     delete_body = delete["data"]["api"][1]["body"]
     assert delete_body == {"obj_type": "docx", "include_children": False}
     assert by_id[31]["result"]["isError"]
+
+    history_preview = docker(
+        "run", "--rm", "--network", "none", "--entrypoint", "/usr/local/bin/lark-cli",
+        "-e", "LARKSUITE_CLI_APP_ID=dry-run", "-e", "LARKSUITE_CLI_APP_SECRET=dry-run-secret",
+        "-e", "LARKSUITE_CLI_USER_ACCESS_TOKEN=dry-run-user-token", image,
+        "docs", "+history-list", "--as=user", "--format=json", "--doc=" + FAKE_DOC,
+        "--page-size=5", "--page-token=opaque/page==", "--dry-run",
+    )
+    preview_history = json.loads(history_preview)
+    assert preview_history["ok"] and preview_history["dry_run"] and preview_history["identity"] == "user"
+    history_call = preview_history["data"]["api"][0]
+    assert history_call["method"] == "GET" and history_call["url"].endswith("/histories")
+    assert history_call.get("params", history_call.get("query")) == {"page_size": 5, "page_token": "opaque/page=="}
 
     for binary in ("git", "node", "npm"):
         assert docker("run", "--rm", "--network", "none", "--entrypoint", binary, image, "--version").strip()

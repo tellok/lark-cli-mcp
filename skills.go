@@ -210,7 +210,7 @@ func (p *skillPack) guideHint(tool string) string {
 	}
 	skill := sharedSkill
 	switch tool {
-	case createTool, searchTool, fetchTool, updateTool, deleteTool, cliDomainPrefix + "docs":
+	case createTool, searchTool, fetchTool, updateTool, deleteTool, historyTool, cliDomainPrefix + "docs":
 		skill = "lark-doc"
 	case cliDomainPrefix + "api", cliDomainPrefix + "schema", cliSchemaGetTool, cliSchemaListTool:
 		skill = "lark-openapi-explorer"

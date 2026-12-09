@@ -15,6 +15,7 @@
 | `lark_docs_fetch` | 以授权用户身份读取 `/docx/` 或 `/wiki/` 文档，支持按目录、章节、块范围和关键词读取 |
 | `lark_docs_update` | 在文末追加纯文本、替换行内文本、替换单块或在单块后插入。可用 `dry_run` 预览操作，用 `revision_id` 指定读取时的版本 |
 | `lark_docs_delete` | 删除云空间或知识库中的 Docx 文档，支持 `dry_run`。实际删除需传 `confirm: true`。删除知识库文档会将直接子页面移至上一级 |
+| `lark_docs_history_list` | 以授权用户身份分页查询 Docx 或知识库中文档的编辑历史，返回修订号、编辑人 ID 和修改时间。用户可见的编辑人姓名按 ID 返回。飞书要求用户具有该文档的编辑权限 |
 | `lark_get_skill_guide` | 供只支持工具调用的客户端查阅官方 skill 和关联说明 |
 | `lark_cli_job_poll` / `lark_cli_job_cancel` | 跟踪后台 CLI 命令、增量读取输出或取消命令 |
 

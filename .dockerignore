@@ -3,6 +3,7 @@
 !go.mod
 !main.go
 !docs.go
+!history.go
 !http.go
 !skills.go
 !descriptions.go

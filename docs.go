@@ -97,6 +97,7 @@ func documentTools() []M {
 			}},
 			"annotations": M{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
 		},
+		documentHistoryTool(doc),
 	}
 }
 
@@ -377,6 +378,12 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 		argv, err = p.commandLine()
 		// The Wiki shortcut can spend up to a minute polling an accepted deletion.
 		timeout = 90 * time.Second
+	case historyTool:
+		var p historyArgs
+		if decodeArgs(args, &p) != nil {
+			return toolResult("invalid history arguments", true)
+		}
+		argv, err = p.commandLine()
 	default:
 		return toolResult("unknown document tool", true)
 	}
@@ -414,5 +421,8 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 		return toolResult("Lark CLI returned no usable JSON. Check the configured Lark CLI profile.", true)
 	}
 	failed := callErr != nil || !*envelope.OK || envelope.Data.Failed || envelope.Data.Result == "partial_success" || envelope.Data.Result == "failed"
+	if name == historyTool && !failed {
+		return a.historyResult(callCtx, stdout.Bytes())
+	}
 	return toolResult(strings.TrimSpace(stdout.String()), failed)
 }
