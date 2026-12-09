@@ -14,12 +14,13 @@
 | `lark_docs_search` | 以授权用户身份按关键词搜索云文档、知识库和云盘文件，支持分页 |
 | `lark_docs_fetch` | 以授权用户身份读取 `/docx/` 或 `/wiki/` 文档，支持按目录、章节、块范围和关键词读取 |
 | `lark_docs_update` | 在文末追加纯文本、替换行内文本、替换单块或在单块后插入。可用 `dry_run` 预览操作，用 `revision_id` 指定读取时的版本 |
+| `lark_docs_delete` | 删除云空间或知识库中的 Docx 文档，支持 `dry_run`。实际删除需传 `confirm: true`。删除知识库文档会将直接子页面移至上一级 |
 | `lark_get_skill_guide` | 供只支持工具调用的客户端查阅官方 skill 和关联说明 |
 | `lark_cli_job_poll` / `lark_cli_job_cancel` | 跟踪后台 CLI 命令、增量读取输出或取消命令 |
 
 在 Gateway 的工具名单中按场景启用对应工具。例如只使用日历时启用 `lark_cmd_calendar`、帮助和 guide。通用的 `lark_cli_call` 可跨命令组，适合需要完整 CLI 权限的客户端。实际访问仍由飞书应用权限和当前 CLI 身份决定。
 
-文档专用 Gateway 可通过 catalog 的 `env` 传入 `LARK_MCP_DOCS_ONLY=1`。此模式在服务端只接受 `lark_docs_create`、`lark_docs_search`、`lark_docs_fetch` 和 `lark_docs_update`。
+文档专用 Gateway 可通过 catalog 的 `env` 传入 `LARK_MCP_DOCS_ONLY=1`，并在 Gateway 的工具名单中按需启用 `lark_docs_*` 工具。
 
 MCP 展示的描述最多 512 字符，去掉已在输入 Schema 中定义的同名参数条目，并在末尾提示先读取对应的官方 skill。`lark_cli_schema_get` 支持 `raw: true` 返回官方 Schema 原文。`lark_cli_help` 在 `description` 提供简短说明，在 `stdout` 提供完整官方帮助。
 
@@ -80,7 +81,7 @@ guide 只读取镜像内的说明文件。原生 skill 激活及其批准由支�
 
 ## Streamable HTTP
 
-设置 `LARK_MCP_HTTP_TOKEN` 后用 `--http` 启动同一镜像。该 token 用于 MCP 客户端鉴权，和飞书登录凭证分别管理。支持带 Bearer 的无状态 JSON POST `/mcp`。需要浏览器访问时，通过 `LARK_MCP_ALLOWED_ORIGIN` 设置一个允许的完整 Origin。
+设置 `LARK_MCP_HTTP_TOKEN` 后用 `--http` 启动同一镜像。该 token 用于 MCP 客户端鉴权，和飞书登录凭证分别管理。支持带 Bearer 的无状态 JSON POST `/mcp`。同机网关可用 `LARK_MCP_HTTP_HOST=127.0.0.1` 限定监听地址。需要浏览器访问时，通过 `LARK_MCP_ALLOWED_ORIGIN` 设置一个允许的完整 Origin。
 
 ```sh
 docker run --rm -p 127.0.0.1:8080:8080 \

@@ -19,6 +19,7 @@ const (
 	searchTool = "lark_docs_search"
 	fetchTool  = "lark_docs_fetch"
 	updateTool = "lark_docs_update"
+	deleteTool = "lark_docs_delete"
 	maxText    = 96 << 10
 )
 
@@ -86,6 +87,16 @@ func documentTools() []M {
 			}},
 			"annotations": M{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
 		},
+		{
+			"name":        deleteTool,
+			"description": "Delete a Docx document as the authorized user. Drive moves the document to the recycle bin. Wiki deletion is irreversible and moves direct child pages up to the parent. Preview with dry_run and set confirm only after the user approves the specific document.",
+			"inputSchema": M{"type": "object", "additionalProperties": false, "required": []string{"doc"}, "properties": M{
+				"doc":     textField("A Docx token, a /docx/ URL, or a /wiki/ URL for the Docx document.", 2048),
+				"confirm": M{"type": "boolean", "description": "Confirm deletion of this document."},
+				"dry_run": M{"type": "boolean", "description": "Preview the CLI request."},
+			}},
+			"annotations": M{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+		},
 	}
 }
 
@@ -125,19 +136,33 @@ type updateArgs struct {
 	DryRun   bool    `json:"dry_run"`
 }
 
-func validDoc(doc string) bool {
+type deleteArgs struct {
+	Doc     string `json:"doc"`
+	Confirm bool   `json:"confirm"`
+	DryRun  bool   `json:"dry_run"`
+}
+
+func documentReference(doc string) (kind, token string) {
 	if documentToken.MatchString(doc) {
-		return true
+		return "docx", doc
 	}
 	if len(doc) > 2048 || strings.ContainsAny(doc, "\x00\r\n\t ") {
-		return false
+		return "", ""
 	}
 	u, err := url.Parse(doc)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawPath != "" {
-		return false
+		return "", ""
 	}
 	kind, token, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
-	return ok && (kind == "docx" || kind == "wiki") && documentToken.MatchString(token)
+	if !ok || (kind != "docx" && kind != "wiki") || !documentToken.MatchString(token) {
+		return "", ""
+	}
+	return kind, token
+}
+
+func validDoc(doc string) bool {
+	_, token := documentReference(doc)
+	return token != ""
 }
 
 func validateChoice(value string, choices ...string) bool {
@@ -288,6 +313,24 @@ func (p updateArgs) commandLine() ([]string, string, error) {
 	return argv, paragraphsXML(text), err
 }
 
+func (p deleteArgs) commandLine() ([]string, error) {
+	kind, token := documentReference(p.Doc)
+	if token == "" {
+		return nil, errors.New("doc must be a Docx token or HTTPS /docx/ or /wiki/ URL")
+	}
+	if !p.DryRun && !p.Confirm {
+		return nil, errors.New("set confirm to true after the user approves deletion of this document, or use dry_run to preview")
+	}
+	argv := []string{"drive", "+delete", "--as=user", "--file-token=" + token, "--type=docx"}
+	if kind == "wiki" {
+		argv = []string{"wiki", "+node-delete", "--as=user", "--node-token=" + token, "--obj-type=docx", "--include-children=false"}
+	}
+	if p.DryRun {
+		return append(argv, "--dry-run"), nil
+	}
+	return append(argv, "--yes"), nil
+}
+
 func paragraphsXML(text string) string {
 	var body strings.Builder
 	for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
@@ -300,6 +343,7 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 	var argv []string
 	var stdin string
 	var err error
+	timeout := 45 * time.Second
 	switch name {
 	case createTool:
 		var p createArgs
@@ -325,13 +369,21 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 			return toolResult("invalid update arguments", true)
 		}
 		argv, stdin, err = p.commandLine()
+	case deleteTool:
+		var p deleteArgs
+		if decodeArgs(args, &p) != nil {
+			return toolResult("invalid delete arguments", true)
+		}
+		argv, err = p.commandLine()
+		// The Wiki shortcut can spend up to a minute polling an accepted deletion.
+		timeout = 90 * time.Second
 	default:
 		return toolResult("unknown document tool", true)
 	}
 	if err != nil {
 		return toolResult(err.Error(), true)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out := runCLI(callCtx, a.bin, argv, stdin, "", maxOutput)
 	stdout, stderr, callErr := out.stdout, out.stderr, out.err
@@ -345,6 +397,7 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 		OK   *bool `json:"ok"`
 		Data struct {
 			Result string `json:"result"`
+			Failed bool   `json:"failed"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(stdout.Bytes(), &envelope) != nil || envelope.OK == nil {
@@ -360,6 +413,6 @@ func (a *adapter) callDocument(ctx context.Context, name string, args json.RawMe
 		}
 		return toolResult("Lark CLI returned no usable JSON. Check the configured Lark CLI profile.", true)
 	}
-	failed := callErr != nil || !*envelope.OK || envelope.Data.Result == "partial_success" || envelope.Data.Result == "failed"
+	failed := callErr != nil || !*envelope.OK || envelope.Data.Failed || envelope.Data.Result == "partial_success" || envelope.Data.Result == "failed"
 	return toolResult(strings.TrimSpace(stdout.String()), failed)
 }

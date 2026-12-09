@@ -17,7 +17,7 @@ GUIDE_TOOL = "lark_get_skill_guide"
 DOC_SKILL = "skill://lark-cli-mcp/lark-doc/SKILL.md"
 DOC_REFERENCE = "skill://lark-cli-mcp/lark-doc/references/lark-doc-fetch.md"
 FAKE_DOC = "https://example.feishu.cn/wiki/WikiDocTokenTest"
-DOC_TOOLS = {"lark_docs_create", "lark_docs_search", "lark_docs_fetch", "lark_docs_update"}
+DOC_TOOLS = {"lark_docs_create", "lark_docs_search", "lark_docs_fetch", "lark_docs_update", "lark_docs_delete"}
 
 
 def docker(*args, input=None):
@@ -178,6 +178,8 @@ def main(image, version):
         rpc(29, "tools/call", {"name": "lark_docs_search", "arguments": {
             "query": "项目", "page_size": 5, "dry_run": True,
         }}),
+        rpc(30, "tools/call", {"name": "lark_docs_delete", "arguments": {"doc": FAKE_DOC, "dry_run": True}}),
+        rpc(31, "tools/call", {"name": "lark_docs_delete", "arguments": {"doc": FAKE_DOC}}),
     ]
     doc_responses = docker(
         "run", "--rm", "--network", "none", "-i", "-e", "LARK_MCP_DOCS_ONLY=1",
@@ -201,6 +203,11 @@ def main(image, version):
     search_body = search["data"]["api"][0]["body"]
     assert search_body["query"] == "项目" and search_body["page_size"] == 5
     assert search_body["doc_filter"] == search_body["wiki_filter"] == {}
+    delete = json.loads(by_id[30]["result"]["content"][0]["text"])
+    assert delete["ok"] and delete["dry_run"] and delete["identity"] == "user"
+    delete_body = delete["data"]["api"][1]["body"]
+    assert delete_body == {"obj_type": "docx", "include_children": False}
+    assert by_id[31]["result"]["isError"]
 
     for binary in ("git", "node", "npm"):
         assert docker("run", "--rm", "--network", "none", "--entrypoint", binary, image, "--version").strip()

@@ -93,7 +93,7 @@ func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
 			return nil, -32602, "invalid tool parameters"
 		}
 		switch p.Name {
-		case createTool, searchTool, fetchTool, updateTool:
+		case createTool, searchTool, fetchTool, updateTool, deleteTool:
 			return a.callDocument(ctx, p.Name, p.Arguments), 0, ""
 		}
 		if a.documentsOnly {

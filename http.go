@@ -128,7 +128,7 @@ func runHTTP(ctx context.Context, a *adapter) error {
 	if p, e := strconv.Atoi(port); e != nil || p < 1 || p > 65535 {
 		return errors.New("invalid PORT")
 	}
-	srv := &http.Server{Addr: net.JoinHostPort("", port), Handler: m, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 55 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 16 << 10}
+	srv := &http.Server{Addr: net.JoinHostPort(os.Getenv("LARK_MCP_HTTP_HOST"), port), Handler: m, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 100 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 16 << 10}
 	ln, e := net.Listen("tcp", srv.Addr)
 	if e != nil {
 		return e
