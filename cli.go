@@ -131,6 +131,9 @@ func (a *adapter) cliTools() []M {
 		description := fmt.Sprintf("Run lark-cli %s with its native arguments. %s Read lark_cli_help for subcommands and flags.", domain.name, domain.description)
 		tools = append(tools, M{"name": cliDomainPrefix + domain.name, "description": description, "inputSchema": arguments(false), "annotations": cliAnnotations})
 	}
+	if a.commands != nil {
+		tools = append(tools, commandCatalogDefinition())
+	}
 	return tools
 }
 
@@ -149,6 +152,11 @@ func decodeArgs(raw json.RawMessage, dst any) error {
 
 func (a *adapter) callCLITool(ctx context.Context, name string, raw json.RawMessage) (M, bool) {
 	switch name {
+	case commandCatalogTool:
+		if a.commands != nil {
+			return a.queryCommandCatalog(raw), true
+		}
+		return nil, false
 	case cliHelpTool:
 		var args struct{ Command []string }
 		if decodeArgs(raw, &args) != nil || len(args.Command) > 8 {

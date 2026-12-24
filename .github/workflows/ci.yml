@@ -43,7 +43,8 @@ jobs:
       - name: Check build and release scripts
         run: |
           sh -n scripts/fetch-cli.sh
-          python3 -m py_compile scripts/package_skills.py scripts/smoke.py
+          python3 -m py_compile scripts/package_skills.py scripts/package_catalog.py scripts/smoke.py
+          python3 -m unittest discover -s scripts -p test_package_catalog.py
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.outputs.rebuild == 'true'

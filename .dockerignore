@@ -9,6 +9,7 @@
 !descriptions.go
 !cli.go
 !cli_jobs.go
+!command_catalog.go
 !process_unix.go
 !process_other.go
 !LICENSE
@@ -16,3 +17,4 @@
 !scripts/
 !scripts/fetch-cli.sh
 !scripts/package_skills.py
+!scripts/package_catalog.py

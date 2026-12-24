@@ -8,6 +8,7 @@
 | --- | --- |
 | `lark_cmd_<命令组>` | 由同镜像里的 CLI 实时发现并注册，例如 `lark_cmd_calendar`、`lark_cmd_im`、`lark_cmd_base`、`lark_cmd_wiki` |
 | `lark_cli_call` | 按原样运行完整的 CLI 参数数组，包含 `api`、`auth`、`config`、`event` 等入口 |
+| `lark_cli_catalog` | 分页搜索随镜像生成的官方命令目录，按原生命令路径查询参数及上游 Schema |
 | `lark_cli_help` | 查看任一命令的官方帮助。省略 `command` 即列出一级命令 |
 | `lark_cli_schema_list` / `lark_cli_schema_get` | 按前缀分页查找类型化 API，再读取所需接口的参数、响应和权限信息 |
 | `lark_docs_create` | 以授权用户身份创建文档，可指定标题、纯文本和目标父级 |
@@ -23,11 +24,16 @@
 
 文档专用 Gateway 可通过 catalog 的 `env` 传入 `LARK_MCP_DOCS_ONLY=1`，并在 Gateway 的工具名单中按需启用 `lark_docs_*` 工具。
 
+在完整模式中，通过 `lark_cli_catalog` 的 `query` 按词搜索命令，使用 `next_cursor` 查看下一页。传入 `command` 可读取 `metadata.flags`，以及类型化 API 的 `metadata.schema.inputSchema` 和 `metadata.schema.outputSchema`。快捷命令和内置命令附官方 flags，可用 `lark_cli_help` 查看完整用法。
+
 MCP 展示的描述最多 512 字符，去掉已在输入 Schema 中定义的同名参数条目，并在末尾提示先读取对应的官方 skill。`lark_cli_schema_get` 支持 `raw: true` 返回官方 Schema 原文。`lark_cli_help` 在 `description` 提供简短说明，在 `stdout` 提供完整官方帮助。
 
 ### 调用示例
 
 ```json
+{"name":"lark_cli_catalog","arguments":{"query":"document history","limit":10}}
+{"name":"lark_cli_catalog","arguments":{"command":["docs","+history-list"]}}
+{"name":"lark_cli_catalog","arguments":{"command":["calendar","events","get"]}}
 {"name":"lark_cli_help","arguments":{"command":["calendar","events","get"]}}
 {"name":"lark_cli_schema_list","arguments":{"prefix":"calendar.events","limit":10}}
 {"name":"lark_cli_schema_get","arguments":{"method":"calendar.events.get"}}
@@ -92,7 +98,9 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 ## 版本与发布
 
-适配器改动推送到 `main` 并通过 CI 后，会用最新的官方稳定 CLI 版本自动重建镜像，更新对应的 Git tag、GitHub Release 和 GHCR 标签。只改 `README.md` 时跳过发布。构建验证官方二进制校验和、skill Git commit 和许可证，双架构分别验证 MCP 协议、原生命令调用、后台任务和 skill 读取后再发布。
+适配器改动推送到 `main` 并通过 CI 后，会用最新的官方稳定 CLI 版本自动重建镜像，更新对应的 Git tag、GitHub Release 和 GHCR 标签。只改 `README.md` 时跳过发布。
+
+构建从对应上游 commit 导出官方命令树，核对镜像中 CLI 的版本、补全和类型化 Schema，再打包命令目录及 Skill。amd64 和 arm64 分别验证完整目录的分页结果和 MCP 调用。两个架构都通过，且目录和 Skill 的校验和一致后，发布任务才会将已验证的镜像写入 GHCR 并更新 Release。
 
 发布工作流每天约 03:37（UTC+8）检查 [官方稳定 Release](https://github.com/larksuite/cli/releases/latest)，发现新版本时自动构建和发布。已有同版本的 Release 时，定时检查跳过构建。手动运行可勾选 `rebuild` 重新发布同版本，也可以用 `lark-cli-published` 仓库事件触发版本检查。
 

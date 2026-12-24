@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 EXTENSION = "io.modelcontextprotocol/skills"
 GUIDE_TOOL = "lark_get_skill_guide"
+CATALOG_TOOL = "lark_cli_catalog"
 DOC_SKILL = "skill://lark-cli-mcp/lark-doc/SKILL.md"
 DOC_REFERENCE = "skill://lark-cli-mcp/lark-doc/references/lark-doc-fetch.md"
 FAKE_DOC = "https://example.feishu.cn/wiki/WikiDocTokenTest"
@@ -31,6 +32,10 @@ def rpc(request_id, method, params=None):
     return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
 
 
+def catalog_request(request_id, **arguments):
+    return rpc(request_id, "tools/call", {"name": CATALOG_TOOL, "arguments": arguments})
+
+
 def query(url, message, expected, token="", origin=""):
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     if token:
@@ -46,6 +51,27 @@ def query(url, message, expected, token="", origin=""):
         assert error.code == expected, error.code
 
 
+def verify_catalog_pages(url, token, expected):
+    paths = []
+    cursor = 0
+    while True:
+        response = query(url, catalog_request(40, cursor=cursor, limit=100), 200, token)["result"]
+        assert not response["isError"], response
+        page = response["structuredContent"]
+        assert page["version"] == expected["version"] and page["revision"] == expected["revision"]
+        assert page["total"] == len(expected["commands"])
+        paths.extend(" ".join(item["command"]) for item in page["commands"])
+        if "next_cursor" not in page:
+            break
+        assert page["next_cursor"] == len(paths) and page["next_cursor"] > cursor
+        cursor = page["next_cursor"]
+    assert paths == [entry["path"] for entry in expected["commands"]], (
+        f"Missing MCP paths: {sorted(set(entry['path'] for entry in expected['commands']) - set(paths))}, "
+        f"unexpected: {sorted(set(paths) - {entry['path'] for entry in expected['commands']})}"
+    )
+    assert hashlib.sha256("".join(path + "\n" for path in paths).encode()).hexdigest() == expected["paths_sha256"]
+
+
 def main(image, version):
     native_cli = ("run", "--rm", "--network", "none", "--entrypoint", "/usr/local/bin/lark-cli", image)
     cli_version = docker(*native_cli, "--version")
@@ -56,6 +82,9 @@ def main(image, version):
         if re.fullmatch(r"[a-z][a-z0-9-]*", line.partition("\t")[0])
     }
     assert {"calendar", "im", "sheets", "base", "api", "apps", "event", "auth", "config", "wiki"} <= command_groups
+    packed_catalog = json.loads(docker("run", "--rm", "--network", "none", "--entrypoint", "cat", image,
+                                       "/usr/local/share/lark-command-catalog.json"))
+    catalog_search = catalog_request(33, query="document history")
     notification = {"jsonrpc": "2.0", "method": "notifications/initialized"}
     requests = [
         rpc(1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}}),
@@ -82,6 +111,9 @@ def main(image, version):
         rpc(24, "tools/call", {"name": "lark_cli_schema_get", "arguments": {"method": "calendar.events.get", "raw": True}}),
         rpc(25, "tools/call", {"name": "lark_cli_help", "arguments": {"command": ["im", "+chat-create"]}}),
         rpc(32, "tools/call", {"name": "lark_docs_history_list", "arguments": {"doc": FAKE_DOC}}),
+        catalog_search,
+        catalog_request(34, command=["docs", "+history-list"]),
+        catalog_request(35, command=["calendar", "events", "get"]),
     ]
     payload = "".join(json.dumps(item) + "\n" for item in requests)
     results = [json.loads(line) for line in docker("run", "--rm", "--network", "none", "-i", image, input=payload).splitlines()]
@@ -93,7 +125,9 @@ def main(image, version):
     tools = {tool["name"]: tool for tool in responses[2]["result"]["tools"]}
     assert set(tools) == DOC_TOOLS | {GUIDE_TOOL, "lark_cli_help",
                           "lark_cli_schema_list", "lark_cli_schema_get", "lark_cli_call",
-                          "lark_cli_job_poll", "lark_cli_job_cancel"} | {"lark_cmd_" + name for name in command_groups}
+                          "lark_cli_job_poll", "lark_cli_job_cancel", CATALOG_TOOL} | {"lark_cmd_" + name for name in command_groups}
+    assert tools[CATALOG_TOOL]["annotations"]["readOnlyHint"]
+    assert CATALOG_TOOL in info["instructions"]
     assert tools[GUIDE_TOOL]["annotations"]["readOnlyHint"]
     assert tools[GUIDE_TOOL]["description"].startswith("CALL THIS FIRST")
     for name, tool in tools.items():
@@ -139,6 +173,16 @@ def main(image, version):
     assert all(f'first call {GUIDE_TOOL} with skill="lark-mail"' in m["description"] for m in listed_methods["methods"])
     schema = json.loads(responses[17]["result"]["structuredContent"]["stdout"])
     raw_schema = json.loads(responses[24]["result"]["structuredContent"]["stdout"])
+    search, history, typed = (responses[i]["result"] for i in (33, 34, 35))
+    assert not any(response["isError"] for response in (search, history, typed))
+    assert ["docs", "+history-list"] in [entry["command"] for entry in search["structuredContent"]["commands"]]
+    history = history["structuredContent"]
+    assert f'first call {GUIDE_TOOL} with skill="lark-doc"' in history["description"]
+    assert history["metadata"]["risk"] == "read" and history["metadata"]["source"] == "shortcut"
+    assert "schema" not in history["metadata"]
+    history_flags = {flag["name"]: flag for flag in history["metadata"]["flags"]}
+    assert history_flags["doc"]["required"] and history_flags["page-size"]["default"] == "20"
+    assert typed["structuredContent"]["metadata"]["schema"] == raw_schema
     assert schema["name"] == "calendar events get"
     assert f'first call {GUIDE_TOOL} with skill="lark-calendar"' in schema["description"]
     assert GUIDE_TOOL not in raw_schema["description"]
@@ -179,7 +223,7 @@ def main(image, version):
         assert envelope["dry_run"] and envelope["data"]["api"][0]["url"].endswith(suffix)
 
     doc_requests = [
-        requests[0], requests[2], requests[3], raw,
+        requests[0], requests[2], requests[3], raw, catalog_search,
         rpc(26, "tools/call", {"name": GUIDE_TOOL, "arguments": {"skill": "lark-doc"}}),
         rpc(27, "tools/call", {"name": "lark_cmd_docs", "arguments": {"argv": ["+create", "--help"]}}),
         rpc(28, "tools/call", {"name": "lark_docs_create", "arguments": {
@@ -201,7 +245,7 @@ def main(image, version):
     assert "extensions" not in by_id[1]["result"]["capabilities"]
     assert {tool["name"] for tool in by_id[2]["result"]["tools"]} == DOC_TOOLS
     assert by_id[3]["error"]["code"] == -32601
-    for blocked in (20, 26, 27):
+    for blocked in (20, 26, 27, 33):
         assert by_id[blocked]["error"]["code"] == -32602
     create = json.loads(by_id[28]["result"]["content"][0]["text"])
     assert create["ok"] and create["dry_run"] and create["identity"] == "user"
@@ -251,8 +295,9 @@ def main(image, version):
         query(url, requests[0], 403, token, "https://example.invalid")
         query(url, notification, 202, token)
         for message in requests:
-            if message.get("id") in (1, 2, 3, 4, 5, 6, 8, 9, 15, 16, 17):
+            if message.get("id") in (1, 2, 3, 4, 5, 6, 8, 9, 15, 16, 17, 33, 34, 35):
                 assert query(url, message, 200, token) == responses[message["id"]]
+        verify_catalog_pages(url, token, packed_catalog)
         start = query(url, rpc(21, "tools/call", {"name": "lark_cmd_apps", "arguments": {
             "argv": ["+init", "--help"], "background": True,
         }}), 200, token)["result"]["structuredContent"]
@@ -271,7 +316,7 @@ def main(image, version):
         assert "Usage:" in output
     finally:
         docker("rm", "-f", container)
-    print(f"Verified Lark CLI {version}, all {len(command_groups)} native command groups, stdio and HTTP, document-only tool isolation, typed and raw calls, file transfer, background jobs, and MCP Skills")
+    print(f"Verified Lark CLI {version}, {len(packed_catalog['commands'])} catalog paths, stdio and HTTP, document-only tool isolation, typed and raw calls, file transfer, background jobs, and MCP Skills")
 
 
 if __name__ == "__main__":

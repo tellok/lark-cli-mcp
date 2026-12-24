@@ -111,9 +111,6 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -122,42 +119,43 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build, test and upload each architecture by digest
+      - name: Build and verify each architecture before publication
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
           REVISION: ${{ needs.resolve.outputs.revision }}
           ARCH: ${{ matrix.arch }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           go test ./...
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
           local_image="lark-cli-mcp-smoke:$ARCH"
-          dir="$RUNNER_TEMP/lark-digests"
+          dir="$RUNNER_TEMP/lark-images"
           mkdir -p "$dir"
+          archive="$dir/$ARCH.oci.tar"
           docker buildx create --driver docker-container --name lark-release --use
           common=(--platform "linux/$ARCH" --build-arg "LARK_VERSION=$VERSION"
             --build-arg "LARK_REVISION=$REVISION" --build-arg "SOURCE_DATE_EPOCH=$(git show -s --format=%ct)"
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --provenance=false --sbom=false)
-          docker buildx build "${common[@]}" --load -t "$local_image" .
+          docker buildx build "${common[@]}" --load -t "$local_image" \
+            --output "type=oci,dest=$archive" .
           python3 scripts/smoke.py "$local_image" "$VERSION"
           cid=$(docker create "$local_image")
           docker cp "$cid:/usr/local/share/lark-skills.json" "$RUNNER_TEMP/lark-skills.json"
+          docker cp "$cid:/usr/local/share/lark-command-catalog.json" "$RUNNER_TEMP/lark-command-catalog.json"
           docker rm "$cid"
           sha256sum "$RUNNER_TEMP/lark-skills.json" | cut -d' ' -f1 > "$dir/$ARCH.skills.sha256"
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx build "${common[@]}" \
-            --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
-            --metadata-file "$RUNNER_TEMP/lark-digest.json" .
-          jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' \
-            "$RUNNER_TEMP/lark-digest.json" > "$dir/$ARCH.txt"
-          digest=$(cat "$dir/$ARCH.txt")
-          published_config=$(docker buildx imagetools inspect "$image@$digest" --raw | jq -er '.config.digest')
-          [[ "$published_config" == "$(docker image inspect "$local_image" --format '{{.Id}}')" ]]
+          sha256sum "$RUNNER_TEMP/lark-command-catalog.json" | cut -d' ' -f1 > "$dir/$ARCH.commands.sha256"
+          digest=$(tar -xOf "$archive" index.json | jq -er '
+            select(.manifests | length == 1) | .manifests[0].digest
+            | select(test("^sha256:[0-9a-f]{64}$"))
+          ')
+          config=$(tar -xOf "$archive" "blobs/sha256/${digest#sha256:}" | jq -er '.config.digest')
+          [[ "$config" == "$(docker image inspect "$local_image" --format '{{.Id}}')" ]]
+          echo "$digest" > "$dir/$ARCH.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: digest-${{ matrix.arch }}
-          path: ${{ runner.temp }}/lark-digests/
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/lark-images/
+          compression-level: 0
           overwrite: true
           retention-days: 7
           if-no-files-found: error
@@ -180,20 +178,31 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: digest-*
-          path: ${{ runner.temp }}/lark-digests
+          pattern: image-*
+          path: ${{ runner.temp }}/lark-images
           merge-multiple: true
       - name: Publish OCI index and release catalog
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/lark-digests"
+          dir="$RUNNER_TEMP/lark-images"
           cmp "$dir/amd64.skills.sha256" "$dir/arm64.skills.sha256"
+          cmp "$dir/amd64.commands.sha256" "$dir/arm64.commands.sha256"
           amd64=$(cat "$dir/amd64.txt")
           arm64=$(cat "$dir/arm64.txt")
           [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
+          for arch in amd64 arm64; do
+            digest=$(cat "$dir/$arch.txt")
+            actual=$(skopeo inspect --raw "oci-archive:$dir/$arch.oci.tar" | sha256sum | cut -d' ' -f1)
+            [[ "$digest" == "sha256:$actual" ]]
+          done
 
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            digest=$(cat "$dir/$arch.txt")
+            skopeo copy --preserve-digests --dest-authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json" \
+              "oci-archive:$dir/$arch.oci.tar" "docker://$image@$digest"
+          done
           docker buildx imagetools create -t "$image:$TAG" -t "$image:$VERSION" -t "$image:latest" \
             "$image@$amd64" "$image@$arm64"
           docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest}}' > "$dir/manifest.json"
@@ -218,6 +227,7 @@ jobs:
             printf -- '- Adapter commit %s\n' "$GITHUB_SHA"
             printf -- '- OCI index %s\n' "$pinned_image"
             printf -- '- Catalog SHA-256 %s\n' "$(sha256sum "$dir/lark-cli.yaml" | cut -d' ' -f1)"
+            printf -- '- CLI command catalog SHA-256 %s\n' "$(cat "$dir/amd64.commands.sha256")"
             printf -- '- [Build run](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             printf '\n## Upstream release notes\n\n'
             gh api "repos/larksuite/cli/releases/tags/$TAG" --jq '.body // ""'

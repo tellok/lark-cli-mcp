@@ -16,6 +16,7 @@ import (
 
 var version = "dev"
 var cliVersion = ""
+var cliRevision = ""
 
 const (
 	serverName = "lark-cli-mcp"
@@ -36,6 +37,7 @@ type adapter struct {
 	bin           string
 	skills        *skillPack
 	catalog       cliCatalog
+	commands      *commandCatalog
 	jobs          *cliJobs
 	documentsOnly bool
 }
@@ -69,6 +71,13 @@ func (a *adapter) respond(ctx context.Context, r request) (any, int, string) {
 			caps["resources"] = M{}
 			caps["extensions"] = M{skillsExtension: M{}}
 			result["instructions"] = "Use lark_cli_help or lark_cli_schema_list to discover commands. Read lark-shared and the skill for the selected domain via MCP Skills or lark_get_skill_guide."
+		}
+		if a.commands != nil && !a.documentsOnly {
+			instructions := "Use lark_cli_catalog to search all official CLI commands and look up flags and schemas. Use lark_cli_help for full official help."
+			if a.skills != nil {
+				instructions += " Read lark-shared and the skill for the selected domain via MCP Skills or lark_get_skill_guide."
+			}
+			result["instructions"] = instructions
 		}
 		return result, 0, ""
 	case "ping":
@@ -191,6 +200,17 @@ func run(args []string) error {
 		}
 	}
 	if !a.documentsOnly {
+		if path := os.Getenv("LARK_MCP_CATALOG"); path != "" {
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			a.commands, err = parseCommandCatalog(file, cliVersion, cliRevision)
+			file.Close()
+			if err != nil {
+				return fmt.Errorf("load upstream Lark CLI command catalog: %w", err)
+			}
+		}
 		domains, err := discoverCLI(ctx, a.bin)
 		if err != nil {
 			log.Print(err)
